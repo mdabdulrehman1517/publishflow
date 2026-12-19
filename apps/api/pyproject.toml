@@ -1,0 +1,50 @@
+[project]
+name = "flipos-instagram"
+version = "0.1.0"
+description = "FlipOS Instagram scheduler: API and (future) worker logic in one package"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "pydantic>=2.9",
+  "pydantic-settings>=2.6",
+  "sqlalchemy>=2.0.36",
+  "alembic>=1.14",
+  "psycopg[binary]>=3.2",
+  "argon2-cffi>=23.1",
+  "tzdata>=2024.2",
+  "cryptography>=44",  # AES-256-GCM for stored provider tokens (Prompt 2)
+  "httpx>=0.28",       # server-side provider transport (simulator now; live adapter later)
+  "pillow>=11",        # image decoding/verification and the explicit PNG -> JPEG conversion (Prompt 3)
+  "boto3>=1.35",       # Cloudflare R2 through the S3-compatible API (Prompt 3; stubbed in tests)
+  "celery[redis]>=5.5,<6",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.8",
+]
+
+[project.scripts]
+flipos = "flipos_instagram.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flipos_instagram"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "devtools"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E501"]  # long SQL/assert lines in tests are clearer unwrapped; formatter is not enforced yet

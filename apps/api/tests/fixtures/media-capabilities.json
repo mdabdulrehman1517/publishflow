@@ -1,0 +1,164 @@
+{
+  "accepted_types": {
+    "IMAGE": [
+      "image/jpeg",
+      "image/png"
+    ],
+    "VIDEO": [
+      "video/mp4",
+      "video/quicktime"
+    ]
+  },
+  "audio_codecs": [
+    "aac"
+  ],
+  "conversions": [
+    {
+      "from": "image/png",
+      "note": "explicit, disclosed on the asset; transparency is flattened onto white",
+      "to": "image/jpeg"
+    }
+  ],
+  "formats": {
+    "CAROUSEL": {
+      "accepts": [
+        "IMAGE",
+        "VIDEO"
+      ],
+      "image": {
+        "max_aspect": {
+          "den": 100,
+          "num": 191,
+          "value": 1.91
+        },
+        "max_width_px": 8192,
+        "min_aspect": {
+          "den": 5,
+          "num": 4,
+          "value": 0.8
+        },
+        "min_width_px": 320
+      },
+      "live_verified": false,
+      "max_items": 10,
+      "min_items": 2,
+      "video": {
+        "max_aspect": {
+          "den": 100,
+          "num": 191,
+          "value": 1.91
+        },
+        "max_duration_ms": 60000,
+        "max_fps_milli": 60000,
+        "max_side_px": 1920,
+        "min_aspect": {
+          "den": 5,
+          "num": 4,
+          "value": 0.8
+        },
+        "min_duration_ms": 3000,
+        "min_fps_milli": 23000
+      }
+    },
+    "FEED_IMAGE": {
+      "accepts": [
+        "IMAGE"
+      ],
+      "image": {
+        "max_aspect": {
+          "den": 100,
+          "num": 191,
+          "value": 1.91
+        },
+        "max_width_px": 8192,
+        "min_aspect": {
+          "den": 5,
+          "num": 4,
+          "value": 0.8
+        },
+        "min_width_px": 320
+      },
+      "live_verified": false,
+      "max_items": 1,
+      "min_items": 1,
+      "video": null
+    },
+    "REEL": {
+      "accepts": [
+        "VIDEO"
+      ],
+      "image": null,
+      "live_verified": false,
+      "max_items": 1,
+      "min_items": 1,
+      "video": {
+        "max_aspect": {
+          "den": 1,
+          "num": 1,
+          "value": 1.0
+        },
+        "max_duration_ms": 90000,
+        "max_fps_milli": 60000,
+        "max_side_px": 1920,
+        "min_aspect": {
+          "den": 16,
+          "num": 9,
+          "value": 0.5625
+        },
+        "min_duration_ms": 3000,
+        "min_fps_milli": 23000
+      }
+    },
+    "STORY": {
+      "accepts": [
+        "IMAGE",
+        "VIDEO"
+      ],
+      "image": {
+        "max_aspect": {
+          "den": 1,
+          "num": 2,
+          "value": 2.0
+        },
+        "max_width_px": 8192,
+        "min_aspect": {
+          "den": 2,
+          "num": 1,
+          "value": 0.5
+        },
+        "min_width_px": 320
+      },
+      "live_verified": false,
+      "max_items": 1,
+      "min_items": 1,
+      "video": {
+        "max_aspect": {
+          "den": 1,
+          "num": 2,
+          "value": 2.0
+        },
+        "max_duration_ms": 60000,
+        "max_fps_milli": 60000,
+        "max_side_px": 1920,
+        "min_aspect": {
+          "den": 2,
+          "num": 1,
+          "value": 0.5
+        },
+        "min_duration_ms": 1000,
+        "min_fps_milli": 23000
+      }
+    }
+  },
+  "max_bytes": {
+    "IMAGE": 8388608,
+    "VIDEO": 104857600
+  },
+  "max_pixels": 40000000,
+  "profile_version": "local-demo-v1",
+  "source": "local demo limits; not verified against any provider version",
+  "video_codecs": [
+    "h264",
+    "hevc"
+  ]
+}

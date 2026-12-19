@@ -1,0 +1,13 @@
+# Isolated browser-test stack (scripts/e2e-media.sh, e2e-schedule.sh, e2e-dispatch.sh). Used ONLY with `-p flipos-e2e`: its own database
+# and media volumes, no host ports at all (the Playwright container joins the web container's network).
+services:
+  db:
+    ports: !reset []
+  api:
+    ports: !reset []
+  web:
+    ports: !reset []
+  meta-sim:   # only with --profile sim (scripts/e2e-schedule.sh)
+    ports: !reset []
+  # Prompt 5 (only with --profile dispatch, scripts/e2e-dispatch.sh): own Redis, no host ports anywhere.
+  # The dispatch services publish no ports in compose.yaml, so nothing to reset for them.

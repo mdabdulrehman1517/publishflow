@@ -1,0 +1,254 @@
+# Local development stack. Everything binds to 127.0.0.1 only. No live provider access.
+name: flipos-instagram
+
+x-api-env: &api-env
+  APP_ENV: ${APP_ENV:-development}
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-flipos}:${POSTGRES_PASSWORD:?run scripts/bootstrap-env.sh first}@db:5432/${POSTGRES_DB:-flipos}
+  SESSION_SECRET: ${SESSION_SECRET:?run scripts/bootstrap-env.sh first}
+  CORS_ORIGINS: http://localhost:${WEB_PORT:-3000},http://127.0.0.1:${WEB_PORT:-3000}
+  LOCAL_USER_EMAIL: ${LOCAL_USER_EMAIL:-local.operator@example.test}
+  LOCAL_USER_PASSWORD: ${LOCAL_USER_PASSWORD:-}
+  LIVE_PUBLISHING_ENABLED: "false"
+  # Instagram connection (Prompt 2). Default disabled. Browser-facing URLs use localhost origins;
+  # only the server-side SIM_INTERNAL_URL uses a Compose service name.
+  INSTAGRAM_PROVIDER_MODE: ${INSTAGRAM_PROVIDER_MODE:-disabled}
+  PUBLIC_WEB_ORIGIN: http://localhost:${WEB_PORT:-3000}
+  SIM_PUBLIC_URL: http://localhost:${SIM_PORT:-8020}
+  SIM_INTERNAL_URL: http://meta-sim:8020
+  SIM_CLIENT_ID: ${SIM_CLIENT_ID:-flipos-local-sim}
+  SIM_CLIENT_SECRET: ${SIM_CLIENT_SECRET:-}
+  TOKEN_ENCRYPTION_KEYS: ${TOKEN_ENCRYPTION_KEYS:-}
+  TOKEN_ENCRYPTION_ACTIVE_KEY: ${TOKEN_ENCRYPTION_ACTIVE_KEY:-}
+  # Passed through only so that mixing them with the simulator is refused at startup.
+  META_APP_ID: ${META_APP_ID:-}
+  META_APP_SECRET: ${META_APP_SECRET:-}
+  # Media (Prompt 3). Browser-facing links use the web origin; bytes live in the private flipos_media volume.
+  STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+  MEDIA_ROOT: /data/media
+  MEDIA_SIGNING_KEY: ${MEDIA_SIGNING_KEY:-}
+  MEDIA_PUBLIC_BASE_URL: http://localhost:${WEB_PORT:-3000}
+  R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+  R2_BUCKET: ${R2_BUCKET:-}
+
+# Prompt 5: background dispatch. Same environment as the API (so the same mode refusals apply) plus the
+# dispatcher's own switch, default OFF. Missing REDIS_PASSWORD or DISPATCH_ENABLED=false only makes the
+# dispatch services idle with a visible reason; it never blocks the rest of the stack.
+x-dispatch-env: &dispatch-env
+  <<: *api-env
+  DISPATCH_ENABLED: ${DISPATCH_ENABLED:-false}
+  DISPATCH_BROKER_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
+  DISPATCH_BROKER_PREFIX: ${DISPATCH_BROKER_PREFIX:-flipos:dispatch:}
+  DISPATCH_FAULT_INJECTION: "false"   # fault hooks are for isolated tests only (refused in production)
+
+x-dispatch-service: &dispatch-service
+  build: {context: ./apps/api, dockerfile: Dockerfile.dev}
+  profiles: ["dispatch"]
+  environment: *dispatch-env
+  volumes:
+    - ./apps/api:/app:ro
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 384m
+  cpus: 0.5
+  pids_limit: 64
+  networks: [backend]          # internal only: database and Redis, no internet, no host ports
+  init: true
+  depends_on:
+    migrate: {condition: service_completed_successfully}   # never dispatch against an old schema
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-flipos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/bootstrap-env.sh first}
+      POSTGRES_DB: ${POSTGRES_DB:-flipos}
+    volumes:
+      - flipos_pgdata:/var/lib/postgresql/data   # named volume: survives `down`, `restart`, rebuilds
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    networks: [default, backend]   # backend: internal-only network shared with the media worker
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-flipos} -d ${POSTGRES_DB:-flipos}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # One-shot: waits for the database, applies migrations once, exits. The API starts only after it succeeds.
+  migrate:
+    build: {context: ./apps/api, dockerfile: Dockerfile.dev}
+    command: ["sh", "-c", "flipos wait-for-db --timeout 60 && flipos migrate"]
+    environment: *api-env
+    volumes:
+      - ./apps/api:/app
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    build: {context: ./apps/api, dockerfile: Dockerfile.dev}
+    environment: *api-env
+    volumes:
+      - ./apps/api:/app
+      - flipos_media:/data/media     # private media volume (never served directly, never public)
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  # Media verification worker (Prompt 3): claims jobs from the database queue, parses untrusted bytes
+  # with Pillow/ffprobe/ffmpeg in resource-limited subprocesses. No ports, no internet (internal network
+  # only), read-only root filesystem and source, no capabilities, bounded memory/CPU/processes.
+  media-worker:
+    build: {context: ./apps/api, dockerfile: Dockerfile.dev}
+    command: ["flipos", "media-worker"]
+    environment:
+      <<: *api-env
+      MEDIA_SCRATCH_DIR: /tmp/flipos-media
+    volumes:
+      - ./apps/api:/app:ro
+      - flipos_media:/data/media
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 1.5
+    pids_limit: 128
+    networks: [backend]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+
+  # ---- Prompt 5: dispatch (opt-in: `docker compose --profile dispatch up -d`, or COMPOSE_PROFILES) ----
+  # Redis carries opaque wake-up messages only; PostgreSQL holds all state, so Redis needs no persistence
+  # (a lost message is re-armed by the watchdog). Internal network only, password from .env, no host port.
+  redis:
+    image: redis:8-alpine@sha256:ba6e394f6acc2a695ef1b6944f161b9ca813711739be68319fa0db3470673f1d  # Redis 8.10.2
+    profiles: ["dispatch"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # The password goes in through stdin config, not argv (not visible in `ps`). Without one, Redis does
+    # not start: the container waits with a message (unhealthy, no restart loop).
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        if [ -z "$$REDIS_PASSWORD" ]; then
+          echo "REDIS_PASSWORD is not set: run scripts/bootstrap-env.sh, then recreate redis" >&2
+          exec sleep 2147483647
+        fi
+        printf 'requirepass %s\nsave ""\nappendonly no\nprotected-mode yes\nmaxmemory 128mb\nmaxmemory-policy noeviction\n' "$$REDIS_PASSWORD" | exec redis-server -
+    networks: [backend]
+    init: true
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli -h 127.0.0.1 ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  dispatch-sweeper:
+    <<: *dispatch-service
+    command: ["flipos", "dispatch-loop", "--role", "sweep"]
+    healthcheck:
+      # age of the marker the process refreshes after each committed DB heartbeat (no Python start-up)
+      test: ["CMD-SHELL", "f=/tmp/flipos-dispatch-sweep.beat; [ -f $$f ] && [ $$(( $$(date +%s) - $$(stat -c %Y $$f) )) -lt 30 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  dispatch-relay:
+    <<: *dispatch-service
+    command: ["flipos", "dispatch-loop", "--role", "relay"]
+    healthcheck:
+      test: ["CMD-SHELL", "f=/tmp/flipos-dispatch-relay.beat; [ -f $$f ] && [ $$(( $$(date +%s) - $$(stat -c %Y $$f) )) -lt 30 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  dispatch-watchdog:
+    <<: *dispatch-service
+    command: ["flipos", "dispatch-loop", "--role", "watchdog"]
+    healthcheck:
+      test: ["CMD-SHELL", "f=/tmp/flipos-dispatch-watchdog.beat; [ -f $$f ] && [ $$(( $$(date +%s) - $$(stat -c %Y $$f) )) -lt 30 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  dispatch-worker:
+    <<: *dispatch-service
+    command: ["flipos", "dispatch-worker", "--concurrency", "2", "--pool", "prefork"]
+    volumes:
+      - ./apps/api:/app:ro
+      - flipos_media:/data/media:ro   # reads verified assets to check them; never writes media
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 96
+    healthcheck:
+      test: ["CMD-SHELL", "f=/tmp/flipos-dispatch-worker.beat; [ -f $$f ] && [ $$(( $$(date +%s) - $$(stat -c %Y $$f) )) -lt 30 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  web:
+    build: {context: ./apps/web, dockerfile: Dockerfile.dev}
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+      WATCHPACK_POLLING: "true"   # bind mounts on Windows/WSL do not deliver file events reliably
+    volumes:
+      - ./apps/web:/app
+      - /app/node_modules          # keep the image's Linux dependencies, not the host folder
+      - /app/.next
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+
+  # LOCAL provider simulator (synthetic consent page, codes, tokens, Pages). Opt-in only:
+  #   docker compose --profile sim up -d   (or COMPOSE_PROFILES=sim in .env)
+  # plus INSTAGRAM_PROVIDER_MODE=simulated for the api. Refuses to start when APP_ENV=production.
+  meta-sim:
+    profiles: ["sim"]
+    build: {context: ./apps/api, dockerfile: Dockerfile.dev}
+    command: ["uvicorn", "meta_sim.app:app", "--app-dir", "/app/devtools", "--host", "0.0.0.0", "--port", "8020",
+              "--reload", "--reload-dir", "/app/devtools"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      SIM_CLIENT_ID: ${SIM_CLIENT_ID:-flipos-local-sim}
+      SIM_CLIENT_SECRET: ${SIM_CLIENT_SECRET:-}
+      SIM_REDIRECT_URIS: http://localhost:${WEB_PORT:-3000}/api/instagram/callback
+      SIM_EVENT_TARGET: http://api:8000/api/provider-events/simulated
+    volumes:
+      - ./apps/api:/app
+    ports:
+      - "127.0.0.1:${SIM_PORT:-8020}:8020"
+    restart: unless-stopped
+
+networks:
+  default: {}
+  backend:
+    internal: true   # no route to the internet; db, media-worker, redis and the dispatch services join it
+
+volumes:
+  flipos_media:      # uploaded, staged and verified media bytes (back up together with flipos_pgdata)
+  flipos_pgdata:
