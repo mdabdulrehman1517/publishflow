@@ -2,18 +2,166 @@
 
 ## Current phase
 
-**Prompt 4: schedule one post or import a month of posts (records only; no dispatch). Complete.
-Stop here.** Next is Prompt 5. Live publishing remains disabled. `INSTAGRAM_PROVIDER_MODE=disabled` is
-the default and is what the dev stack runs. No Meta, R2, cloud or company credentials were used. No
-remote, push, deployment, message or provider call was made. `PENDING` means a saved schedule only:
-there is no scheduler sweep, publish worker or Meta write. Evidence comes in five kinds, never mixed:
-- **simulated OAuth and simulated destinations** (Prompts 2 and 4);
-- **local media** (real bytes, a real worker, a local volume);
-- **local scheduling** (real PostgreSQL, a frozen clock in tests, a real browser on an isolated stack);
+**Prompt 5: durable background scheduling and crash recovery (simulation only). Complete locally. Stop here.** Next is Prompt 6. Live publishing remains disabled.
+`INSTAGRAM_PROVIDER_MODE=disabled` and `DISPATCH_ENABLED=false` are the defaults and what the dev stack runs. The dev database is migrated to `0005`. No Meta, R2, cloud or company credentials were used. No remote, push, deployment, message or provider call was made. A scheduled post can now be prepared locally and handed off at its due time to `AWAITING_PUBLISHER`; that is **not** published. Evidence comes in five kinds, never mixed:
+- **simulated OAuth and simulated destinations** (Prompts 2, 4 and 5);
+- **local media**;
+- **local scheduling and dispatch** (real PostgreSQL, real Redis and Celery processes on a private instance, a frozen clock in some tests);
 - **stubbed R2**;
 - **unverified live** (nothing live was attempted).
 
 ---
+
+## Prompt 5 record (2026-12-20)
+
+Same machine and approach: Windows 11 host, Docker Desktop (WSL2 engine), every tool in a container.
+Operator runbook: [dispatch.md](dispatch.md). Decisions:
+[decisions.md § Prompt 5](decisions.md#prompt-5-decisions-2026-12-20).
+
+**Scope kept:** nothing was published and Meta was never contacted. No container id, media id,
+`READY` or `PUBLISHED` is ever written by this code. The furthest state is `AWAITING_PUBLISHER`.
+Nothing was pushed or deployed. The dispatcher is off by default (`DISPATCH_ENABLED=false`,
+`INSTAGRAM_PROVIDER_MODE=disabled`). The dev `.env` was not changed.
+
+### What exists now
+
+- **Migration `0005_dispatch`**: additive. It adds four columns to `scheduled_posts` and 7 tables
+  (`dispatch_actions`, `dispatch_outbox`, `dispatch_executions`, `dispatch_deliveries`,
+  `dispatch_pauses`, `dispatch_control_events`, `dispatch_heartbeats`) plus status checks. Downgrade
+  refuses, changing nothing, while a post is `PREPARED`, `AWAITING_PUBLISHER` or has `next_action = HANDOFF`.
+- **Dispatcher** (`dispatch/`): sweeper, transactional-outbox relay, Celery worker (Redis transport only)
+  and watchdog. Leases and fences, one canonical lock order, PostgreSQL time as the only clock, a
+  10-minute grace then `MISSED`, per-client fairness, backoff with jitter, pause controls at global,
+  client and account scope, heartbeats and a status summary. Logs carry ids and codes only.
+- **API and CLI**: `GET /clients/{id}/dispatch`, `POST .../dispatch/pause|resume`, a dispatch view on
+  every draft; `flipos dispatch-loop|dispatch-worker|dispatch-status|dispatch-pause|dispatch-resume|dispatch-health`.
+- **Compose**: `redis` (pinned digest, password, no persistence) and four dispatch services, all in the
+  `dispatch` profile, so a plain `docker compose up` is unchanged.
+- **Web**: `/schedule` operator panel (backlog, pauses, heartbeats, admin pause/resume) and a per-post
+  planned-vs-observed view. There is no success colour; the final label says "simulation, not published".
+- **Docs**: README section, this record, decisions, and the `dispatch.md` runbook.
+
+### Test ledger (T5-01 to T5-20)
+
+"In-process" = real PostgreSQL, frozen database clock, fake broker. "Live" = real PostgreSQL, a private
+`redis-server` and real Celery and loop processes.
+
+| Case | Result | Where |
+|---|---|---|
+| T5-01 parallel sweeps and relays make one action and one send per post | PASS | in-process |
+| T5-02 crash inside sweep commits nothing; crash after commit loses nothing | PASS | in-process |
+| T5-03 relay crash before/after send, lost message | PASS | in-process |
+| T5-04 expired claim fenced out, cannot overwrite the newer attempt | PASS | in-process |
+| T5-05 cancel, reschedule, edit, unschedule while queued/preparing/prepared | PASS | in-process |
+| T5-06 no local clock for a gate; premature handoff waits for DB due time | PASS | in-process |
+| T5-07 outage marks `MISSED`, inclusive deadline; 40-minute outage releases no late work | PASS | in-process |
+| T5-08 fairness (in-process) and measured latency (live) | PASS | both |
+| T5-09 idle with a reason when off; production refuses fault injection | PASS | in-process |
+| T5-10 SIGKILLed worker mid-preparation, recovered exactly once | PASS | live |
+| T5-11 Redis hard stop loses messages; everything still completes once | PASS | live |
+| T5-12 real processes prepare early, hand off at DB due time; keys prefixed; no secrets in logs | PASS | live |
+| T5-13 pause scopes, authorization, CSRF, cross-client, in-flight gate | PASS (4 tests) | in-process |
+| T5-14 disconnect mid-queue; edit while queued | PASS | in-process |
+| T5-15 uncertain publish states are read-only | PASS | in-process |
+| T5-16 periodic health never renews; outage and revocation between claim and complete | PASS | in-process |
+| T5-17 forged and foreign messages; logs and status carry ids and codes only | PASS | in-process |
+| T5-18 real Prompt 4 data upgrades 0004 to 0005 unchanged | PASS | test DB, and a scratch copy of the real dev DB |
+| T5-19 isolated demo with worker kill, Redis restart, browser closed | PASS on run 5 (runs 1 to 4 did not pass, below) | `scripts/e2e-dispatch.sh` |
+| T5-20 lost deliveries bounded then `NEEDS_REVIEW`; backoff, never redriven | PASS | in-process |
+
+Nothing is marked BLOCKED. NOT RUN: a live Meta or R2 check (impossible here; see gaps).
+
+**T5-08 measured** (live, per-client 5, in-flight 3, two solo workers; written to
+`apps/api/.test-diagnostics/t5-08-latency.json`):
+
+| Client | Claim p50 / p95 / max (s) | Handoff p50 / p95 / max (s) |
+|---|---|---|
+| big (24 posts) | 2.152 / 3.355 / 3.449 | 2.463 / 4.079 / 4.138 |
+| small (3 posts) | 1.401 / 1.409 / 1.409 | 1.386 / 1.414 / 1.414 |
+
+### Verification results
+
+| Check | Result |
+|---|---|
+| Full API suite (hangwatch on): `pytest -p no:cacheprovider -o addopts='' -q -rs` | **237 passed, 1 skipped** (the opt-in hangwatch demo), 1 warning, 793 s, no watchdog trip |
+| Ruff `src tests migrations devtools` | clean after fixing 7 findings in my new tests (see failures); re-run the three affected files: 46 passed |
+| Web | typecheck clean; **22 tests passed (4 files)**; `next build` compiled; routes `/drafts`, `/imports`, `/login`, `/schedule`, `/settings/instagram`, `/drafts/[id]` |
+| `e2e-flows.sh`, `e2e-media.sh` (30 MB PUT through the web origin), `e2e-schedule.sh` | **all PASS on their first run**; log-redaction and no-publish-request checks pass; 0 `flipos-e2e` containers left |
+| `e2e-dispatch.sh` run 5 | **PASS**: 3 posts; executions exactly 1 per step; prepare `delivery_seq` 2 (re-armed after the Redis loss); handed off at or after due; label "simulation, not published"; 0 media/publish requests to the simulator; Redis keys all under `flipos:dispatch:`; the Redis password in no log line (334 lines) |
+| Dev DB `0004 to 0005` | private backup `backups/dev-pre-0005-20261220T073706Z.dump` (100,281 bytes, git-ignored) first. A scratch copy restored from it was migrated and compared (T5-18b): old columns identical. Then the real DB: **0005**, API `/health/ready` 200 (`current 0005`) |
+| Preserved data | the 5 drafts: same ids, status `DRAFT`, versions, and md5 of every pre-0005 column; all other tables unchanged (counts and md5, including `auth_sessions`); 7 new dispatch tables are empty |
+| End state | `mode=disabled`, `live_publishing=False`, `dispatch: enabled=False`, `.env` has no dispatch keys, api and db healthy, media-worker and web up, volumes untouched, 0 leftover test or scratch databases, 0 `flipos-e2e*` containers |
+| Dev routes | `/drafts`, `/schedule`, `/imports`, `/login`, `/settings/instagram` 200; `/api/auth/session` 401. The earlier route 404s did not recur |
+
+### Failed or invalid first runs (kept on purpose)
+
+- **Baseline run 1** (before changes): 124 passed, then the hangwatch watchdog fired at 535 s. Cause: a
+  311 s slow checkpoint while `DROP DATABASE` waited, during a concurrent image build.
+- **Baseline run 2**: invalid, because I edited source mid-run. Stopped and cleaned.
+- The **Prompt 3 two-hour suite hang is still unexplained**; hangwatch is a diagnostic, not a fix.
+- Migration `0005` smoke run: constraint-name doubled by the naming convention. Fixed with `op.f()`.
+- Second smoke run: `DetachedInstanceError` in `worker.prepare`. Fixed.
+- A clock review found three defaults using the application or `now()` clock (outbox, relay `sent_at`,
+  heartbeat). All moved to the database clock.
+- First in-process run: 21 passed, 10 failed. Causes: non-deterministic post order and a leftover
+  announcement in T5-03; the Phase 4 five-minute rule (`time_not_in_future`) in T5-05 and T5-14; a
+  static check matching docstring words (T5-06); outcome text cut at 32 characters (T5-09); `dispatch.pause`
+  never added to the admin set (T5-13); two tests using the harness without its fixture; a miscounted
+  malformed total (T5-17). Second run: 31 of 32; one post inside its own prepare window (T5-13).
+- T5-18 first run: my asset count was off by one. Fixed.
+- **Demo run 1**: failed. Health checks timed out (8 s) because starting Python takes about 12 s on a
+  half-CPU container; the checks now compare the age of a marker file the process refreshes after each
+  committed heartbeat.
+- **Demo run 2**: the fault sequence worked, then the driver was rate limited (429) by logging in on
+  every poll; it now logs in once. The API also now reports the dispatcher's real on/off state.
+- **Demo run 3**: I stopped it at your interrupt; it had already reached `AWAITING_PUBLISHER`, and I
+  checked the result by hand. **Run 4** never started because of an overlapping teardown (name conflict);
+  I removed only that project and re-ran. **Run 5 passed.**
+- The first leak-scan regex flagged masked broker URLs (`redis://:**@`, `[redacted]`); it now ignores
+  masked forms and still flags an unmasked password.
+- Full suite: Ruff reported 7 style findings in my new tests (RUF043, RUF015, RUF059, RUF046, B007,
+  SIM105 twice). Fixed and the affected files re-run.
+- A `flipos_test_*` database was left by an aborted run. It was idle and was dropped.
+
+### Open items and gaps
+
+- **T1-11** has its migration evidence now (0005 applied to a scratch copy, then to the dev DB, with
+  fingerprints). **T1-01 stays open.**
+- Still not verified live: Meta (nothing live was attempted) and Cloudflare R2. The mid-upload
+  interruption case from Prompt 3 remains a documented gap.
+- Fences protect database writes only. The real provider call in Prompt 6 needs its own idempotency key
+  and reconciliation (see dispatch.md).
+- Connection renewal is not periodic (health checks only).
+- The working tree now reports as a git repository with one commit ("Initial commit") that I did not
+  create. I made no commits and did not push.
+
+### Changed files
+
+Created:
+- `apps/api/src/flipos_instagram/dispatch/` (`clock`, `faults`, `core`, `sweep`, `relay`, `worker`,
+  `watchdog`, `celery_app`, `health`, `loop`, `connhealth`, `pause`, `view`), `api/dispatch.py`
+- `apps/api/migrations/versions/0005_dispatch.py`, `apps/api/devtools/dispatch_demo.py`
+- `apps/api/tests/`: `support/dispatchflow.py`, `support/dispatchrig.py`, `integration/test_dispatch.py`,
+  `integration/test_dispatch_live.py`
+- `apps/web/components/DispatchState.tsx`, `scripts/e2e-dispatch.sh`, `docs/instagram/dispatch.md`
+
+Modified: `compose.yaml`, `compose.e2e.yaml` (comments), `.env.example`, `scripts/bootstrap-env.sh`,
+`README.md`, `apps/api/pyproject.toml`, `uv.lock`, `Dockerfile.dev`, API `settings.py`, `models.py`,
+`schemas.py`, `cli.py`, `main.py`, `logredact.py`, `domain/states.py`, `domain/permissions.py`,
+`services/drafts.py`, `scheduling/service.py`, `scheduling/eligibility.py`, the hangwatch plugin,
+`tests/integration/test_migrations_and_seed.py` (head `0005`, T5-18), web `lib/schedule.ts`,
+`lib/schedule.test.ts`, `lib/api.ts`, `components/SchedulePanel.tsx`, `app/schedule/page.tsx`,
+`docs/instagram/decisions.md`, `docs/instagram/progress.md`.
+
+Local, git-ignored: `backups/dev-pre-0005-20261220T073706Z.dump`.
+
+### Commands to try
+
+```bash
+bash scripts/e2e-dispatch.sh          # isolated, real Redis + Celery, ~10 minutes, removes itself
+docker compose exec api flipos dispatch-status
+docker compose exec api flipos dispatch-pause --global --reason "maintenance"
+```
 
 ## Prompt 4 record (2026-12-20)
 

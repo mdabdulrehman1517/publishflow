@@ -31,13 +31,15 @@ x-api-env: &api-env
   R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
   R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
   R2_BUCKET: ${R2_BUCKET:-}
+  # Prompt 5: the dispatcher's own switch, default OFF. The API only reads it to label posts truthfully
+  # ("background dispatcher is off"); it never gets the broker URL.
+  DISPATCH_ENABLED: ${DISPATCH_ENABLED:-false}
 
 # Prompt 5: background dispatch. Same environment as the API (so the same mode refusals apply) plus the
-# dispatcher's own switch, default OFF. Missing REDIS_PASSWORD or DISPATCH_ENABLED=false only makes the
-# dispatch services idle with a visible reason; it never blocks the rest of the stack.
+# broker. Missing REDIS_PASSWORD or DISPATCH_ENABLED=false only makes the dispatch services idle with a
+# visible reason; it never blocks the rest of the stack.
 x-dispatch-env: &dispatch-env
   <<: *api-env
-  DISPATCH_ENABLED: ${DISPATCH_ENABLED:-false}
   DISPATCH_BROKER_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
   DISPATCH_BROKER_PREFIX: ${DISPATCH_BROKER_PREFIX:-flipos:dispatch:}
   DISPATCH_FAULT_INJECTION: "false"   # fault hooks are for isolated tests only (refused in production)

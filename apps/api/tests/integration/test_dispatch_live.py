@@ -199,10 +199,10 @@ def test_t5_08_measured_schedule_to_claim_and_to_handoff_with_two_clients(world,
     def stats(vals):
         v = sorted(vals)
         return {"n": len(v), "p50": round(statistics.median(v), 3),
-                "p95": round(v[min(len(v) - 1, int(round(0.95 * (len(v) - 1))))], 3), "max": round(v[-1], 3)}
+                "p95": round(v[min(len(v) - 1, round(0.95 * (len(v) - 1)))], 3), "max": round(v[-1], 3)}
 
     by = {}
-    for pid, cid, due, handed, claimed in rows:
+    for _pid, cid, due, handed, claimed in rows:
         key = "small" if str(cid) == str(world.clients["b"].id) else "big"
         by.setdefault(key, {"claim": [], "handoff": []})
         by[key]["claim"].append((claimed - (due - timedelta(seconds=lead))).total_seconds())

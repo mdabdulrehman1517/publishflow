@@ -116,16 +116,22 @@ def setup(n: int, lead_s: int) -> None:
                       "destination": f"@{conn['username']} (simulated, generation {conn['generation']})"}))
 
 
-def _posts() -> tuple[dict, list[dict]]:
+def _posts(c: httpx.Client) -> tuple[dict, list[dict]]:
+    """Read through ONE logged-in session (logging in per poll would trip the login rate limit)."""
     st = json.loads(STATE.read_text())
-    c, _csrf, _ = _session()
-    return st, [c.get(f"/api/clients/{st['client_id']}/drafts/{p}").json() for p in st["post_ids"]]
+    out = []
+    for p in st["post_ids"]:
+        r = c.get(f"/api/clients/{st['client_id']}/drafts/{p}")
+        r.raise_for_status()
+        out.append(r.json())
+    return st, out
 
 
 def wait(status: str, timeout: float) -> None:
+    c, _csrf, _ = _session()
     end = time.monotonic() + timeout
     while True:
-        _st, posts = _posts()
+        _st, posts = _posts(c)
         states = [p["status"] for p in posts]
         print(datetime.now(UTC).strftime("%H:%M:%S"), " ".join(states), flush=True)
         if all(s == status for s in states):
@@ -162,18 +168,21 @@ def _exactly_once(ids: list[str]) -> list[str]:
     with get_engine().connect() as c:
         rows = c.execute(text("SELECT post_id::text, step, count(*) FROM dispatch_executions "
                               "WHERE post_id = ANY(CAST(:ids AS uuid[])) GROUP BY 1, 2"), {"ids": ids}).all()
-        seqs = c.execute(text("SELECT max(delivery_seq) FROM dispatch_actions "
-                              "WHERE post_id = ANY(CAST(:ids AS uuid[])) AND step = 'PREPARE'"),
-                         {"ids": ids}).scalar_one()
+        seqs = dict(c.execute(text("SELECT post_id::text, max(delivery_seq) FROM dispatch_actions "
+                                   "WHERE post_id = ANY(CAST(:ids AS uuid[])) AND step = 'PREPARE' GROUP BY 1"),
+                              {"ids": ids}).all())
     got = {(p, s): n for p, s, n in rows}
     print(json.dumps({"executions": {f"{p[:8]}:{s}": n for (p, s), n in sorted(got.items())},
-                      "max_prepare_delivery_seq": seqs}))
-    return [f"{p}: {s} executed {got.get((p, s), 0)} time(s)" for p in ids for s in ("PREPARE", "HANDOFF")
-            if got.get((p, s), 0) != 1]
+                      "prepare_delivery_seq": {p[:8]: n for p, n in sorted(seqs.items())}}))
+    bad = [f"{p}: {s} executed {got.get((p, s), 0)} time(s)" for p in ids for s in ("PREPARE", "HANDOFF")
+           if got.get((p, s), 0) != 1]
+    # The first PREPARE messages were lost with Redis: success needs a watchdog re-arm (delivery_seq >= 2).
+    bad += [f"{p}: prepare was never re-armed" for p in ids if (seqs.get(p) or 0) < 2]
+    return bad
 
 
 def report() -> None:
-    st, posts = _posts()
+    st, posts = _posts(_session()[0])
     bad = _exactly_once(st["post_ids"])
     for p in posts:
         d = p["dispatch"]
@@ -187,6 +196,8 @@ def report() -> None:
         due, prep, hand = (datetime.fromisoformat(d[k]) for k in ("due_at", "prepared_at", "handed_off_at"))
         if not prep < due <= hand:
             bad.append(f"{p['id']}: times out of order")
+        if not d["dispatcher_enabled"]:
+            bad.append(f"{p['id']}: the API reports the dispatcher as off")
         if d["tone"] not in ("neutral", "info") or "not published" not in d["label"] or not d["simulated"]:
             bad.append(f"{p['id']}: label could be read as published")
     if bad:

@@ -10,6 +10,7 @@ Test support only; never imported by production code.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -143,14 +144,10 @@ class LiveRig:
     def stop(self) -> None:
         for p in self.procs:
             if p.alive():
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     os.killpg(p.popen.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
                     p.popen.wait(10)
-                except subprocess.TimeoutExpired:
-                    pass
         if _report in hangwatch.EXTRA_REPORTERS and _CURRENT.get("rig") is self:
             hangwatch.EXTRA_REPORTERS.remove(_report)
 

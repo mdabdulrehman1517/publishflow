@@ -479,7 +479,7 @@ def test_t5_18_real_prompt4_data_upgrades_0004_to_0005_unchanged(world, session_
         with eng.begin() as c:
             c.execute(text("UPDATE scheduled_posts SET status = 'AWAITING_PUBLISHER' WHERE id = "
                            "(SELECT id FROM scheduled_posts WHERE status = 'PENDING' ORDER BY id LIMIT 1)"))
-        with pytest.raises(Exception, match="AWAITING_PUBLISHER|PREPARED|refus"):
+        with pytest.raises(Exception, match=r"AWAITING_PUBLISHER|PREPARED|refus"):
             pgtest.downgrade(url, "0004")
         with eng.begin() as c:
             c.execute(text("UPDATE scheduled_posts SET status = 'PENDING' WHERE status = 'AWAITING_PUBLISHER'"))

@@ -300,7 +300,7 @@ def test_t5_06_premature_handoff_waits_for_database_due_time(world, session_for,
         s.commit()
     rig.relay()
     assert rig.deliver() == ["ignored"]
-    act = [a for a in dfw.actions(db, pid) if a.step == "HANDOFF"][0]
+    act = next(a for a in dfw.actions(db, pid) if a.step == "HANDOFF")
     assert act.status == "RETRY_WAIT" and act.last_error_code == "not_due" and act.next_attempt_at == _due(30)
     assert dfw.post(db, pid).status == "PREPARED" and dfw.post(db, pid).handed_off_at is None
     rig.set(_due(30) - timedelta(microseconds=1))
@@ -753,7 +753,7 @@ def test_t5_16_periodic_health_uses_the_phase2_service_and_never_renews(world, s
 # ------------------------------------------------------------- T5-17 cross-client, forged ids, log secrets
 def test_t5_17_forged_and_foreign_messages_change_nothing(world, session_for, sim, monkeypatch, db):
     rig = dfw.enable(monkeypatch)
-    _s, cid, _d, (pid,) = dfw.scheduled_posts(world, session_for, sim, 1, minute=30)
+    _s, _cid, _d, (pid,) = dfw.scheduled_posts(world, session_for, sim, 1, minute=30)
     rig.set(_due(29))
     rig.sweep()
     rig.relay()

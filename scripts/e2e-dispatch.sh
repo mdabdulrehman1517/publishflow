@@ -68,7 +68,7 @@ echo "no media/publish request reached the simulator"
 echo "== logs: no Redis password, broker URL credentials or other secrets in any service's lines"
 logs=$("${DC[@]}" logs 2>&1)
 if printf '%s' "$logs" | grep -qF "$REDIS_PASSWORD"; then echo "FAIL: the Redis password appears in the logs" >&2; exit 1; fi
-leaks=$(printf '%s' "$logs" | grep -E "redis://[^ ]*:[^@ <]+@|access_token=[A-Za-z0-9]|client_secret=[A-Za-z0-9]|[?&]code=[A-Za-z0-9_-]{8}|simtok_|simpage_" || true)
+leaks=$(printf '%s' "$logs" | grep -E "redis://[^ ]*:[^@ <*\[]+@|access_token=[A-Za-z0-9]|client_secret=[A-Za-z0-9]|[?&]code=[A-Za-z0-9_-]{8}|simtok_|simpage_" || true)
 [ -z "$leaks" ] || { echo "FAIL: secret-like value in logs:" >&2; echo "$leaks" | sed -E 's/(:\/\/[^@]*@|token=|secret=|code=|simtok_|simpage_)[^ &]+/\1<hidden>/g' >&2; exit 1; }
 echo "no credential found in $(printf '%s\n' "$logs" | wc -l | tr -d ' ') log lines"
 
