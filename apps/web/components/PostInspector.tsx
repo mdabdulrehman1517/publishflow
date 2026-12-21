@@ -40,7 +40,7 @@ export default function PostInspector({ selection, dayPosts, client, canAdd = fa
               <div className="-mx-5 flex snap-x gap-2 overflow-x-auto px-5">
                 {post.media.map((m) => (
                   <PostThumb key={m.position} clientId={client.client_id} post={{ format: null, media: [m] }}
-                    className={`snap-center rounded-xl ${post.media.length === 1 ? "aspect-[4/3] w-full" : "size-52"}`} />
+                    className={`snap-center rounded-xl ${post.media.length === 1 ? "aspect-square w-full" : "size-52"}`} />
                 ))}
               </div>
             )}

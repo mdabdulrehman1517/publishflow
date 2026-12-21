@@ -193,6 +193,7 @@ try {
       await page.locator('[data-testid="schedule-panel"] [role="status"]', { hasText: "Rescheduled" }).waitFor();
       await page.goto(`${BASE}/drafts/${b.id}`);
       await page.click('button:has-text("Cancel post")');
+      await page.click('[role="alertdialog"] button:has-text("Yes, cancel it")');
       await page.locator('[data-testid="schedule-panel"] [role="status"]', { hasText: "Cancelled" }).waitFor();
       const after = await monthList(page, cid);
       assert(after.counts.PENDING === DAYS - 1 && after.counts.CANCELLED === 1, JSON.stringify(after.counts));
@@ -204,7 +205,7 @@ try {
     await step("schedule list page shows the counts", page, async () => {
       await page.goto(`${BASE}/schedule`);
       await page.fill('[aria-label="Month"]', meta.month);
-      await page.locator('[data-testid="schedule-counts"]', { hasText: `PENDING: ${DAYS - 1}` }).waitFor();
+      await page.locator('[data-testid="schedule-counts"]', { hasText: `Scheduled: ${DAYS - 1}` }).waitFor();
     });
     fs.writeFileSync(OUT, JSON.stringify(summary, null, 2));
   } else {

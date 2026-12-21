@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ambiguousOffsets, describeWhen, inZone, nextMonth, pendingCommit, reasonText, runBounded, stageText, TONE_CLASS, toCsv, toneClass } from "./schedule";
+import { ambiguousOffsets, describeWhen, inZone, nextMonth, pendingCommit, reasonText, runBounded, stageText, TONE_CLASS, toCsv, toneClass, whenIn } from "./schedule";
 
 describe("schedule helpers", () => {
   it("rebuilds a CSV that keeps commas, quotes, line breaks and emoji", () => {
@@ -62,6 +62,8 @@ describe("schedule helpers", () => {
     expect(inZone("2027-01-05T09:00:00Z", "Asia/Kolkata")).toBe("2027-01-05 14:30:00");
     expect(inZone("2027-07-01T12:00:00Z", "Europe/London")).toBe("2027-07-01 13:00:00");
     expect(inZone(null, "UTC")).toBe("—");
+    expect(whenIn("2027-01-05T19:00:00Z", "Asia/Kolkata")).toMatch(/^Wed, Jan 6, 12:30\sAM$/);
+    expect([whenIn(null, "UTC"), whenIn("not a date", "UTC")]).toEqual(["—", "—"]);
     expect(reasonText("paused_client")).toBe("Dispatch is paused for this client");
     expect(reasonText("some_new_code")).toBe("some_new_code");
     expect(reasonText(null)).toBeNull();

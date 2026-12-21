@@ -9,6 +9,7 @@ import { api, ApiError, rememberReturnPath, SESSION_EXPIRED_EVENT, setCsrf, type
 import { modeBadge, setServerMode } from "@/lib/mode";
 import { activeNav, keepsPageOnClientChange, NAV, pageTitle, type NavItem } from "@/lib/nav";
 import { usePrefs } from "@/lib/usePrefs";
+import { useMedia } from "@/lib/useUi";
 
 type Ctx = { session: Session; client: Membership; refresh: () => Promise<void> };
 const SessionCtx = createContext<Ctx | null>(null);
@@ -144,6 +145,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [switching, setSwitching] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const wide = useMedia("(min-width: 64rem)");
 
   const setSession = useCallback((s: Session | null) => {
     lastSession = s;
@@ -243,8 +245,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <SessionCtx.Provider value={{ session, client, refresh }}>
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-raised focus:px-3 focus:py-2 focus:font-semibold focus:shadow-pop">Skip to content</a>
-      <aside aria-label="Workspace" className="fixed inset-y-0 left-0 z-30 hidden w-62 lg:block rail:w-16"><Sidebar {...side} /></aside>
-      {drawer && (
+      {/* One sidebar at a time: a second, hidden copy would only confuse assistive technology. */}
+      {wide && <aside aria-label="Workspace" className="fixed inset-y-0 left-0 z-30 w-62 rail:w-16"><Sidebar {...side} /></aside>}
+      {drawer && !wide && (
         <dialog ref={dialog} className="nav" aria-label="Navigation" data-testid="nav-drawer" onClose={() => setDrawer(false)}
           onClick={(e) => { if (e.target === dialog.current) dialog.current?.close(); }}>
           <Sidebar {...side} close={() => dialog.current?.close()} />

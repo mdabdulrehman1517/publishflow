@@ -23,7 +23,6 @@ const VIEW_LABELS: Record<CalendarView, string> = { month: "Month", week: "Week"
 const FILTER_LABELS = { ...GROUP_LABELS, all: "All" };
 
 const timeOf = (p: Draft) => timeLabel(p.schedule!.display!.local_time);
-const describe = (p: Draft) => `${timeOf(p)}, ${statusInfo(p.status).label}, ${formatLabel(p)}: ${p.caption || "no caption"}`;
 
 /** Status without relying on colour: a dot for planned, a tick for published, a triangle for trouble. */
 function Mark({ status }: { status: string }) {
@@ -34,7 +33,9 @@ function Mark({ status }: { status: string }) {
 }
 
 type PostProps = { clientId: string; post: Draft; onOpen: () => void };
-const attrs = (post: Draft) => ({ "data-testid": "calendar-post", "data-status": post.status, "data-id": post.id, "aria-label": describe(post), title: statusInfo(post.status).label });
+const attrs = (post: Draft) => ({ "data-testid": "calendar-post", "data-status": post.status, "data-id": post.id, title: statusInfo(post.status).label });
+/** What the picture and the mark say, for people who hear the page. */
+const Spoken = ({ post }: { post: Draft }) => <span className="sr-only">. {statusInfo(post.status).label}, {formatLabel(post)}</span>;
 
 function Chip({ clientId, post, onOpen }: PostProps) {
   const cancelled = post.status === "CANCELLED";
@@ -46,6 +47,7 @@ function Chip({ clientId, post, onOpen }: PostProps) {
         <span className="flex items-center gap-1.5 font-[650] tabular-nums">{timeOf(post)}<Mark status={post.status} /></span>
         <span className={`block truncate ${trouble ? "font-semibold text-bad-ink" : "text-muted"} ${cancelled ? "line-through" : ""}`}>{trouble ? statusInfo(post.status).label : postTitle(post)}</span>
       </span>
+      <Spoken post={post} />
     </button>
   );
 }
@@ -59,6 +61,7 @@ function Banner({ clientId, post, onOpen }: PostProps) {
         <span className="absolute bottom-1.5 left-1.5 rounded-md bg-[#15131c]/85 px-1.5 text-xs leading-5 font-semibold text-white tabular-nums">{timeOf(post)}</span>
       </span>
       <span className="mt-1.5 flex items-center gap-1.5 text-xs leading-4 text-muted"><Mark status={post.status} /><span className="truncate">{postTitle(post)}</span></span>
+      <Spoken post={post} />
     </button>
   );
 }

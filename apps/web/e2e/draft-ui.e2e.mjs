@@ -18,7 +18,7 @@ async function signIn(page) {
   await page.waitForURL("**/drafts");
   const badge = await page.textContent('[data-testid="mode-badge"]');
   const who = await page.textContent('[data-testid="signed-in-client"]');
-  if (!badge?.includes("Local-only")) fail("local-only badge missing");
+  if (!badge?.includes("Simulation only") || !badge.includes("publishing disabled")) fail("simulation-only badge missing");
   console.log("signed-in header:", who?.trim(), "|", badge?.trim());
 }
 
@@ -37,7 +37,8 @@ try {
     await page.waitForURL("**/drafts/*");
     const draftId = page.url().split("/").pop();
     const meta = await page.textContent('[data-testid="draft-meta"]');
-    if (!meta.includes("DRAFT") || !meta.includes("not scheduled")) fail("draft meta wrong: " + meta);
+    const code = await page.getAttribute('[data-testid="draft-meta"] [data-status]', "data-status");
+    if (code !== "DRAFT" || !meta.includes("Draft") || !meta.includes("not scheduled")) fail("draft meta wrong: " + code + " " + meta);
 
     // T1-09 in the UI: two tabs open the same revision; second save must show a conflict + reload.
     const tab2 = await ctx.newPage();

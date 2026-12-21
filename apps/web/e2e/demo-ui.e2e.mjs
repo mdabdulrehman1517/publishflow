@@ -143,7 +143,7 @@ try {
     await page.fill('[aria-label="Schedule time"]', "03:30");   // still the previous day in UTC
     await page.check(`${id("destination-confirm")} input`);
     await page.click(`${id("schedule-panel")} button:text-is("Schedule")`);
-    await page.locator(`${id("schedule-panel")} [role="status"]`, { hasText: "Saved as PENDING" }).waitFor();
+    await page.locator(`${id("schedule-panel")} [role="status"]`, { hasText: "Scheduled in practice mode. Nothing is sent to Instagram." }).waitFor();
     await page.waitForLoadState("networkidle");
     await shot("composer");
     await page.click(id("nav-calendar"));
@@ -172,6 +172,7 @@ try {
     await page.locator(`${id("schedule-panel")} [role="status"]`, { hasText: "Rescheduled" }).waitFor();
     await page.locator(`${id("calendar-day")}[data-date="${next}-24"] [data-id="${postId}"]`).waitFor();
     await page.click('button:has-text("Cancel post")');         // leaves no active test post behind
+    await page.click('[role="alertdialog"] button:has-text("Yes, cancel it")');
     await page.locator(`${id("schedule-panel")} [role="status"]`, { hasText: "Cancelled" }).waitFor();
     await page.keyboard.press("Escape");
     await page.locator(id("post-inspector")).waitFor({ state: "detached" });

@@ -203,7 +203,7 @@ export default function InstagramPanel() {
                       onChange={() => setHandle(c.handle)} aria-label={`@${c.username ?? "unknown"}`} />
                     <span className="min-w-0 flex-1">
                       <span className="block font-semibold">@{c.username ?? "unknown"}</span>
-                      <span className="block text-[13px] leading-[18px] text-muted">{c.page_name ?? "Page unknown"} · <span className="capitalize">{c.account_type?.toLowerCase() ?? "unknown type"}</span></span>
+                      <span className="block text-[13px] leading-[18px] text-muted">{c.page_name ?? "Page unknown"} · <span className="capitalize">{c.account_type?.toLowerCase() ?? "account type not given"}</span></span>
                       {c.eligible ? <span className="mt-1.5 block text-[13px]"><Capabilities caps={c.capabilities} /></span>
                         : <span className="mt-1.5 block text-[13px]" data-testid="ineligible-reason">{c.reason_message}</span>}
                     </span>

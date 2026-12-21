@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Draft } from "./api";
-import { dispatcherHealth, fetchMonth, groupByDay, groupCounts, monthGrid, shiftMonth, statusInfo, timeLabel, todayIn, type ScheduleList } from "./posts";
+import { dispatcherHealth, fetchMonth, groupByDay, groupCounts, isEditable, labelledCounts, matchesText, monthGrid, shiftMonth, statusInfo, timeLabel, todayIn, type ScheduleList } from "./posts";
 import type { DispatchStatus } from "./schedule";
 
 const post = (id: string, utc: string, date: string, time: string) =>
@@ -15,6 +15,26 @@ describe("status", () => {
   it("splits the scheduled total into pending, published and attention", () => {
     const g = groupCounts({ PENDING: 5, AWAITING_APPROVAL: 1, PUBLISHED: 2, MISSED: 1, UNKNOWN_PUBLISH: 1, CANCELLED: 4 });
     expect(g).toMatchObject({ scheduled: 10, pending: 6, published: 2, attention: 2, cancelled: 4 });
+  });
+});
+
+describe("lists", () => {
+  it("adds internal states with one label together and skips empty ones", () => {
+    const pairs = labelledCounts({ DRAFT: 2, CANCELLED: 0, PUBLISHED: 1, PUBLISHED_ID_PENDING: 1 });
+    expect(new Set(pairs.map(([label]) => label)).size).toBe(pairs.length);
+    expect(pairs.reduce((n, [, k]) => n + k, 0)).toBe(4);
+    expect(pairs[0]).toEqual(["Draft", 2]);
+  });
+  it("finds a post by caption, import reference or file name, needing every word", () => {
+    const d = { caption: "Slow mornings ☕ #coffee", external_id: "acme-014", media: [{ display_filename: "beans.JPG" }] } as unknown as Draft;
+    for (const q of ["", "  ", "SLOW", "coffee slow", "acme-014", "beans.jpg"]) expect(matchesText(d, q)).toBe(true);
+    expect(matchesText(d, "slow tea")).toBe(false);
+  });
+  it("lets the server decide what can be edited, whatever the status says", () => {
+    const d = (status: string, allowed?: string[]) => ({ status, dispatch: allowed ? { allowed } : undefined }) as unknown as Draft;
+    expect(isEditable(d("PENDING", []))).toBe(false);
+    expect(isEditable(d("MISSED", ["edit"]))).toBe(true);
+    expect(isEditable(d("PUBLISHED"))).toBe(false);
   });
 });
 

@@ -140,7 +140,8 @@ try {
     await first.click();
     await page.waitForURL("**/drafts/*");
     const meta = await page.textContent('[data-testid="draft-meta"]');
-    assert(meta?.includes("DRAFT") && meta.includes("not scheduled"), `draft meta wrong: ${meta}`);
+    const code = await page.getAttribute('[data-testid="draft-meta"] [data-status]', "data-status");
+    assert(code === "DRAFT" && meta?.includes("Draft") && meta.includes("not scheduled"), `draft meta wrong: ${code} ${meta}`);
     console.log(`     opened draft ${pathOf(page.url()).split("/").pop()}: ${meta?.trim()}`);
   });
 

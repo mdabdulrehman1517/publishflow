@@ -11,7 +11,7 @@ import AppShell, { useApp } from "@/components/AppShell";
 import { Alert, Icon, PostThumb, Progress, Tag, type IconName } from "@/components/ui";
 import { api, ApiError, newIdempotencyKey } from "@/lib/api";
 import { declaredType, formatBytes, putFile, type Upload } from "@/lib/media";
-import { modeBadge } from "@/lib/mode";
+import { livePublishing, modeBadge } from "@/lib/mode";
 import { dayLabel, isDate } from "@/lib/posts";
 import {
   CSV_HEADER, OUTCOME_LABELS, pendingCommit, runBounded, toCsv, whenIn,
@@ -83,7 +83,7 @@ function Row({ clientId, r, edit, onEdit }: { clientId: string; r: PreviewRow; e
           ))}</span>
         )}
         <div className="min-w-0">
-          <p className="line-clamp-2 break-words whitespace-pre-line">{r.caption || <span className="text-subtle">(no caption)</span>}</p>
+          <p className="line-clamp-2 break-words">{r.caption || <span className="text-subtle">(no caption)</span>}</p>
           <p className="mt-0.5 text-xs leading-[18px] break-words text-subtle">{r.format} · {r.media.map((m) => `${m.position}. ${m.name}`).join(", ")}</p>
           <p className="text-xs leading-[18px] break-words text-subtle">{r.external_id} · {r.caption_stats.characters} characters · {r.caption_stats.hashtags} hashtags</p>
         </div>
@@ -95,7 +95,7 @@ function Row({ clientId, r, edit, onEdit }: { clientId: string; r: PreviewRow; e
       </div>
       <div className="max-lg:col-start-2"><Tag tone={OUTCOME_TONE[r.outcome]} className="max-w-full whitespace-normal">{OUTCOME_LABELS[r.outcome]}</Tag></div>
       {(r.problems.length > 0 || r.warnings.length > 0) && (
-        <div className="col-start-2 lg:col-span-3">
+        <div className="col-[2/-1]">
           <ul className="space-y-1.5">
             {[...r.problems, ...r.warnings].map((p, k) => (
               <li key={k} className={`flex gap-2 rounded-lg px-3 py-2 text-[13px] leading-[18px] ${p.severity === "error" ? "bg-bad-soft text-bad-ink" : "bg-warn-soft text-warn-ink"}`}>
@@ -279,7 +279,8 @@ function Wizard() {
       pendingCommit.clear(sessionStorage, cid);
       setBatch(b);
       setStep("done");
-      setMsg({ kind: "ok", text: "Scheduled. These are saved schedules only; nothing is sent." });
+      setMsg({ kind: "ok", text: b.counts.created === 0 ? "Nothing new to schedule: every row was already here."
+        : livePublishing() ? "Scheduled. Each post is published on Instagram at its own time." : "Scheduled in practice mode. Nothing is sent to Instagram." });
     } catch (e) {
       if (!alive.current) return;
       if (e instanceof ApiError) {
