@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import AuthLayout from "@/components/AuthLayout";
 import FacebookButton from "@/components/FacebookButton";
-import { Alert, Logo } from "@/components/ui";
+import { Alert } from "@/components/ui";
 import { api, errorText } from "@/lib/api";
 import { goToFacebook } from "@/lib/signin";
 
@@ -16,6 +17,7 @@ export default function InvitePage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    document.title = "Workspace invite · PublishFlow";
     // The token is in the fragment, which browsers never send to a server.
     const t = window.location.hash.slice(1);
     setToken(t);
@@ -24,6 +26,7 @@ export default function InvitePage() {
   }, []);
 
   async function accept() {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -35,16 +38,12 @@ export default function InvitePage() {
   }
 
   return (
-    <main className="flex min-h-dvh flex-col items-center justify-center px-4 py-10">
-      <div className="mb-6 flex items-center gap-2.5"><Logo className="h-9 w-9" /><span className="text-xl font-semibold tracking-tight">PublishFlow</span></div>
-      <div className="card w-full max-w-sm p-7">
-        <h1 className="text-lg font-semibold">{invite ? `Join ${invite.client_name}` : "Workspace invite"}</h1>
-        {invite && <p className="mt-1 mb-5 text-sm text-zinc-600">You&apos;ve been invited as <strong className="font-medium capitalize">{invite.role}</strong>. Use your Facebook account to join. PublishFlow only sees your name and profile picture.</p>}
-        {error && <Alert tone="error" className="my-4">{error}</Alert>}
-        {invite && <FacebookButton busy={busy} onClick={() => void accept()} />}
-        {!invite && !error && <div className="skeleton mt-4 h-10 w-full" role="status" aria-label="Loading" />}
-        <p className="mt-5 text-center text-sm"><Link href="/login" className="font-medium text-brand-700 hover:underline">Go to sign in</Link></p>
-      </div>
-    </main>
+    <AuthLayout title={invite ? `Join ${invite.client_name}` : "Workspace invite"}
+      intro={invite && <>You&apos;ve been invited as <strong className="font-semibold text-ink capitalize">{invite.role}</strong>. Use your Facebook account to join. PublishFlow only sees your name and profile picture.</>}>
+      {error && <Alert tone="error" className="mt-6">{error}</Alert>}
+      {invite && <div className="mt-7"><FacebookButton busy={busy} onClick={() => void accept()} /></div>}
+      {!invite && !error && <div className="skeleton mt-7 h-11 w-full" role="status" aria-label="Loading the invite" />}
+      <p className="mt-6"><Link href="/login" className="link inline-flex min-h-6 items-center">Go to sign in</Link></p>
+    </AuthLayout>
   );
 }
