@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import Notice from "@/components/Notice";
 import ThemeMenu from "@/components/ThemeMenu";
-import { Alert, AlertAction, ClientMark, EmptyState, Icon, IconButton, Logo, PersonMark } from "@/components/ui";
+import { Alert, AlertAction, ClientMark, Icon, IconButton, Logo, PersonMark } from "@/components/ui";
 import { api, ApiError, rememberReturnPath, SESSION_EXPIRED_EVENT, setCsrf, type Membership, type Session } from "@/lib/api";
 import { modeBadge, setServerMode } from "@/lib/mode";
 import { activeNav, keepsPageOnClientChange, NAV, pageTitle, type NavItem } from "@/lib/nav";
@@ -185,11 +186,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   if (error && !session) {
     return (
-      <main className="flex min-h-dvh items-center justify-center p-4">
-        <div className="panel w-full max-w-md" role="alert">
-          <EmptyState icon="alert" title="Cannot connect" action={<button className="btn btn-primary" onClick={() => void refresh()}>Try again</button>}>{error}</EmptyState>
-        </div>
-      </main>
+      <Notice alert icon="alert" title="Cannot connect" action={<button className="btn btn-primary" onClick={() => void refresh()}>Try again</button>}>{error}</Notice>
     );
   }
   if (!session) return <Loading />;
@@ -228,13 +225,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   if (!client) {
     return (
-      <main className="flex min-h-dvh items-center justify-center p-4">
-        <div className="panel w-full max-w-md">
-          <EmptyState icon="users" title="No clients yet" action={<button className="btn" onClick={() => void logout()}>Sign out</button>}>
-            Your account has no client memberships yet. Ask an administrator to add you to a client.
-          </EmptyState>
-        </div>
-      </main>
+      <Notice icon="users" title="No clients yet" action={<button className="btn" onClick={() => void logout()}>Sign out</button>}>
+        Your account has no client memberships yet. Ask an administrator to add you to a client.
+      </Notice>
     );
   }
 

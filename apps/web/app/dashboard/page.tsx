@@ -277,7 +277,7 @@ function Dashboard() {
           <Head title="Drafts to finish" link={{ href: "/drafts", label: "All posts" }} />
           <LoadError load={drafts} what="drafts" />
           {!drafts.data ? !drafts.error && <Rows /> : drafts.data.items.length === 0 ? (
-            <p className="border-t border-line py-4 text-muted">No drafts waiting. Everything you wrote is scheduled.</p>
+            <p className="border-t border-line py-4 text-muted">No drafts waiting. New ones appear here until they are scheduled.</p>
           ) : <ul className="border-t border-line pt-1">{drafts.data.items.map((p) => <PostRow key={p.id} clientId={cid} post={p} note={`${formatLabel(p)} · not scheduled`} />)}</ul>}
         </section>
       </div>

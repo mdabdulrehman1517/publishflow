@@ -78,7 +78,7 @@
 }
 
 @layer components {
-  .h1 { @apply text-2xl leading-8 font-[650] tracking-[-0.02em]; }
+  .h1 { @apply break-words text-2xl leading-8 font-[650] tracking-[-0.02em]; }
   .h2 { @apply text-[15px] leading-6 font-[650] tracking-[-0.005em]; }
   /* One left edge for every page, however wide its content is. */
   .page { @apply w-full max-w-[100rem] px-4 pt-6 pb-16 sm:px-7 sm:pt-7; }

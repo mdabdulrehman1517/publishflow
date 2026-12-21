@@ -28,7 +28,7 @@ function OperatorPanel({ clientId, refresh }: { clientId: string; refresh: numbe
       const d = await api<DispatchStatus>(`/clients/${clientId}/dispatch`);
       if (mine === seq.current) { setSt(d); setErr(null); }
     } catch (e) {
-      if (mine === seq.current) setErr(e instanceof ApiError ? e.message : "Could not load the publishing service status.");
+      if (mine === seq.current) setErr(`Could not load the publishing service.${e instanceof ApiError ? ` ${e.message}` : ""}`);
     }
   }, [clientId]);
   useEffect(() => { void load(); return () => { seq.current++; }; }, [load, refresh]);
@@ -114,7 +114,7 @@ function ScheduleList() {
       setErr(null);
     } catch (e) {
       if (mine !== seq.current) return;
-      setErr(e instanceof ApiError ? e.message : "Could not load the schedule.");
+      setErr(`Could not load the schedule.${e instanceof ApiError ? ` ${e.message}` : ""}`);
     }
   }, [client.client_id, month, tz, status, offset]);
 
