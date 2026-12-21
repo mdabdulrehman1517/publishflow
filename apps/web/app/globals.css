@@ -1,50 +1,148 @@
 @import "tailwindcss";
 
-/* PublishFlow design tokens: cool neutral surfaces, one violet-indigo accent. Status colours are never
-   the accent, so "selected" and "state" cannot be confused. */
+/* PublishFlow design tokens (docs/ui-ux/design-system.md). Each colour is one light-dark() pair, so a theme is
+   only a `color-scheme`: the system preference works without script, and data-theme overrides it.
+   Violet means "you can act on this" or "selected". It is never a status; status tones are never controls. */
 @theme {
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --color-brand-50: #f5f3ff;
-  --color-brand-100: #ebe8fe;
-  --color-brand-200: #d8d2fd;
-  --color-brand-300: #b9adfa;
-  --color-brand-400: #9480f3;
-  --color-brand-500: #7558e8;
-  --color-brand-600: #5b3fd6;
-  --color-brand-700: #4a31b3;
-  --color-brand-800: #3c2a8f;
-  --color-brand-900: #2f2370;
-  --shadow-card: 0 1px 2px rgb(24 24 27 / 0.04);
-  --shadow-pop: 0 16px 48px -12px rgb(24 24 27 / 0.25);
+  --font-sans: var(--font-hanken), var(--font-hanken-ext), "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+
+  /* Layers, lowest to highest. */
+  --color-shell: light-dark(#f1f0f5, #0e0d12);
+  --color-sunken: light-dark(#f7f6fa, #121117);
+  --color-surface: light-dark(#ffffff, #16151b);
+  --color-raised: light-dark(#ffffff, #1e1c25);
+  --color-hover: light-dark(#f3f2f7, #211f29);
+  --color-selected: light-dark(#efecfd, #272243);
+  --color-skeleton: light-dark(#e9e7ef, #26242e);
+  --color-overlay: light-dark(rgb(28 26 36 / 0.4), rgb(5 4 8 / 0.62));
+
+  /* Lines. `field` outlines controls and keeps 3:1 against every surface. */
+  --color-line: light-dark(#e6e4ec, #2a2833);
+  --color-line-strong: light-dark(#d2cfdc, #3d3949);
+  --color-field: light-dark(#8b879b, #706c81);
+
+  --color-ink: light-dark(#1c1a24, #f1f0f5);
+  --color-muted: light-dark(#5a5668, #b3afc1);
+  --color-subtle: light-dark(#6a6678, #9a96a9);
+  --color-disabled: light-dark(#a09cac, #625e71);
+
+  --color-brand: light-dark(#5a3fd0, #6f55e3);
+  --color-brand-hover: light-dark(#4b33b3, #6045d3);
+  --color-brand-ink: light-dark(#4a31b3, #b9acfb);
+  --color-on-brand: #ffffff;
+  --color-focus: light-dark(#5a3fd0, #a08ff9);
+
+  /* Status tones: soft fill, readable ink, and a dot for markers and bars. */
+  --color-neutral-soft: light-dark(#eeecf3, #28262f);
+  --color-neutral-ink: light-dark(#4f4b5c, #c6c3d1);
+  --color-neutral-dot: light-dark(#878396, #868296);
+  --color-info-soft: light-dark(#e6effc, #16263f);
+  --color-info-ink: light-dark(#1c56ad, #a5c8fb);
+  --color-info-dot: light-dark(#3b7de0, #5b9bf0);
+  --color-ok-soft: light-dark(#def3ec, #0f2c25);
+  --color-ok-ink: light-dark(#0b5f4d, #8fdcc4);
+  --color-ok-dot: light-dark(#138f72, #2fb893);
+  --color-warn-soft: light-dark(#fcefd6, #33260f);
+  --color-warn-ink: light-dark(#744604, #f0c27a);
+  --color-warn-dot: light-dark(#bf7407, #e0a03a);
+  --color-bad-soft: light-dark(#fde8e6, #3a1a1a);
+  --color-bad-ink: light-dark(#9d2420, #f8b1ab);
+  --color-bad-dot: light-dark(#d4443c, #ec6a62);
+  --color-bad-solid: light-dark(#b42d27, #c23b34);
+
+  --shadow-low: 0 1px 2px light-dark(rgb(28 26 36 / 0.06), rgb(0 0 0 / 0.4));
+  --shadow-pop: 0 12px 40px -8px light-dark(rgb(28 26 36 / 0.22), rgb(0 0 0 / 0.7));
+
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+  @keyframes shimmer { 50% { opacity: 0.55; } }
+  @keyframes sweep { from { left: -40%; } to { left: 100%; } }
 }
 
-:root { color-scheme: light; }
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* Sidebar width is an attribute set before first paint (lib/theme.ts), so a saved choice never jumps. */
+@custom-variant rail { @media (min-width: 64rem) { html[data-nav="rail"] & { @slot; } } }
 
 @layer base {
-  body { @apply bg-zinc-50 font-sans text-zinc-900 antialiased; }
-  button:not(:disabled), select:not(:disabled), summary { cursor: pointer; }
-  :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
+  html { scrollbar-color: var(--color-line-strong) transparent; }
+  body { @apply bg-shell font-sans text-sm text-ink antialiased; }
+  h1, h2, h3 { text-wrap: balance; }
+  button:not(:disabled), select:not(:disabled), summary, label:has(input:not(:disabled)) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+  input[type="checkbox"], input[type="radio"] { @apply size-4 flex-none accent-brand; }
+  input[type="range"] { accent-color: var(--color-brand); }
+  ::selection { background: color-mix(in srgb, var(--color-brand) 28%, transparent); }
 }
 
 @layer components {
-  .card { @apply rounded-xl border border-zinc-200 bg-white shadow-card; }
-  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium whitespace-nowrap text-zinc-800 shadow-card transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-45; }
-  .btn-primary { @apply border-brand-600 bg-brand-600 text-white hover:bg-brand-700; }
-  .btn-danger { @apply border-red-200 text-red-700 hover:bg-red-50; }
-  .btn-sm { @apply px-2 py-1 text-xs; }
-  .input { @apply rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-900 shadow-card placeholder:text-zinc-400 disabled:bg-zinc-100 disabled:text-zinc-500; }
-  .field { @apply flex flex-col gap-1 text-xs font-medium text-zinc-600; }
-  .pill { @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap; }
-  .link { @apply font-medium text-brand-700 underline-offset-2 hover:underline; }
-  .skeleton { @apply animate-pulse rounded-lg bg-zinc-200/70; }
+  .h1 { @apply text-2xl leading-8 font-[650] tracking-[-0.02em]; }
+  .h2 { @apply text-[15px] leading-6 font-[650] tracking-[-0.005em]; }
+  .panel { @apply rounded-2xl border border-line bg-surface; }
+
+  .btn { @apply inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-raised px-3.5 py-1.5 text-sm font-semibold whitespace-nowrap text-ink transition-colors duration-150 hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11; }
+  .btn-primary { @apply border-brand bg-brand text-on-brand hover:border-brand-hover hover:bg-brand-hover; }
+  .btn-danger { @apply text-bad-ink hover:bg-bad-soft; }
+  .btn-danger-solid { @apply border-bad-solid bg-bad-solid text-white hover:bg-bad-solid hover:brightness-110; }
+  .btn-ghost { @apply border-transparent bg-transparent text-muted hover:bg-hover hover:text-ink; }
+  .btn-sm { @apply min-h-8 rounded-lg px-2.5 py-1 text-[13px]; }
+  .btn-icon { @apply w-9 px-0 pointer-coarse:w-11; }
+  .btn-sm.btn-icon { @apply w-8; }
+
+  .input { @apply min-h-9 rounded-[10px] border border-field bg-surface px-3 py-1.5 text-sm text-ink transition-colors duration-150 placeholder:text-subtle disabled:cursor-not-allowed disabled:border-line-strong disabled:bg-sunken disabled:text-muted pointer-coarse:min-h-11 pointer-coarse:text-base; }
+  .input[aria-invalid="true"] { @apply border-bad-dot; }
+  .field { @apply flex min-w-0 flex-col gap-1.5 text-[13px] font-semibold text-ink; }
+  .hint { @apply text-xs leading-4 text-subtle; }
+
+  .pill { @apply inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs leading-[18px] font-semibold whitespace-nowrap; }
+  .link { @apply font-semibold text-brand-ink underline-offset-2 hover:underline; }
+  .skeleton { @apply animate-shimmer rounded-[10px] bg-skeleton; }
+
+  /* One of several views of the same content. */
+  .seg { @apply inline-flex rounded-[11px] border border-line bg-sunken p-[3px]; }
+  .seg > button { @apply inline-flex min-h-7 items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted transition-colors duration-150 hover:text-ink pointer-coarse:min-h-10; }
+  .seg > button[aria-pressed="true"] { @apply bg-raised text-ink shadow-low; }
+
+  /* Filters with counts. */
+  .tabs { @apply flex gap-5 overflow-x-auto; scrollbar-width: none; }
+  .tabs > button { @apply -mb-px inline-flex flex-none items-center gap-1.5 border-b-2 border-transparent pt-1 pb-2.5 text-sm font-semibold text-muted transition-colors duration-150 hover:text-ink focus-visible:outline-offset-[-2px] pointer-coarse:min-h-11; }
+  .tabs > button[aria-pressed="true"] { @apply border-brand text-brand-ink; }
+
+  /* Name of an icon-only control, on hover and keyboard focus. The accessible name is in the markup. */
+  .tip { @apply pointer-events-none absolute z-50 rounded-lg bg-[#1c1a24] px-2 py-1 text-xs font-semibold whitespace-nowrap text-white opacity-0 transition-opacity duration-150; }
+  :is(:hover, :focus-visible) > .tip { @apply opacity-100 delay-300; }
+
+  .progress { @apply relative block h-1.5 w-full overflow-hidden rounded-full bg-skeleton; }
+  .progress > span { @apply absolute inset-y-0 left-0 rounded-full bg-brand transition-[width] duration-200; }
+  .progress[data-busy] > span { width: 40%; animation: sweep 1.2s ease-in-out infinite; }
+
+  .chevron { @apply transition-transform duration-150; }
+  details[open] > summary .chevron { @apply rotate-90; }
+  summary { @apply list-none; }
+  summary::-webkit-details-marker { display: none; }
 }
 
-/* Post inspector: a native modal dialog (focus trap, Escape) placed as a right-hand drawer. */
-dialog.drawer {
-  @apply m-0 ml-auto h-dvh max-h-none w-full max-w-lg border-l border-zinc-200 bg-white p-0 text-zinc-900 shadow-pop;
-}
-dialog.drawer::backdrop { background: rgb(24 24 27 / 0.3); }
+/* Selects keep the native control. Where the browser can style the open list, it follows the theme. */
+select.input { @apply pr-8; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--color-muted) 50%), linear-gradient(-45deg, transparent 50%, var(--color-muted) 50%); background-position: right 16px center, right 12px center; background-size: 4px 4px; background-repeat: no-repeat; }
+
+/* Native modal dialogs: focus trap, Escape and an inert page come from the browser. */
+dialog { color: var(--color-ink); }
+dialog::backdrop { background: var(--color-overlay); }
+dialog.drawer { @apply m-0 ml-auto h-dvh max-h-none w-full max-w-[30rem] border-l border-line bg-surface p-0 shadow-pop; }
+dialog.drawer[open] { animation: drawer 220ms var(--ease-out); }
+dialog.modal { @apply m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-line bg-raised p-6 shadow-pop; }
+dialog.modal[open] { animation: modal 160ms var(--ease-out); }
+dialog.nav { @apply m-0 h-dvh max-h-none w-[17.5rem] max-w-[86vw] bg-shell p-0 shadow-pop; }
+dialog.nav[open] { animation: navin 200ms var(--ease-out); }
+@keyframes drawer { from { transform: translateX(32px); opacity: 0; } }
+@keyframes navin { from { transform: translateX(-32px); opacity: 0; } }
+@keyframes modal { from { transform: translateY(8px); opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation: none !important; transition: none !important; }
+  *, ::before, ::after, ::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+@media (forced-colors: active) {
+  .seg > button[aria-pressed="true"], .tabs > button[aria-pressed="true"] { border-color: Highlight; }
 }

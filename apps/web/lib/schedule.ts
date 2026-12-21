@@ -130,11 +130,15 @@ export type DispatchStatus = {
  *  rendered next to the "simulation · no real Instagram post" badge (DispatchState); a Phase 5 handoff is
  *  never success. */
 export const TONE_CLASS: Record<DispatchTone, string> = {
-  neutral: "bg-zinc-100 text-zinc-800",
-  info: "bg-sky-100 text-sky-900",
-  warn: "bg-amber-100 text-amber-900",
-  error: "bg-red-100 text-red-900",
-  success: "bg-teal-100 text-teal-900",
+  neutral: "bg-neutral-soft text-neutral-ink",
+  info: "bg-info-soft text-info-ink",
+  warn: "bg-warn-soft text-warn-ink",
+  error: "bg-bad-soft text-bad-ink",
+  success: "bg-ok-soft text-ok-ink",
+};
+/** The same tones as a small marker or a bar segment. */
+export const DOT_CLASS: Record<DispatchTone, string> = {
+  neutral: "bg-neutral-dot", info: "bg-info-dot", warn: "bg-warn-dot", error: "bg-bad-dot", success: "bg-ok-dot",
 };
 export const toneClass = (t: string): string => TONE_CLASS[(t in TONE_CLASS ? t : "neutral") as DispatchTone];
 
