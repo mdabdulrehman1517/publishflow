@@ -348,6 +348,9 @@ no real account, nothing is published.</p>
                                 "X-Sim-Signature": sign_event(_client_secret(), body)})
         return {"delivered": r.status_code, "response": r.json() if r.headers.get("content-type", "").startswith("application/json") else None}
 
+    from .publish import register as register_publish  # content-publishing endpoints + durable fault ledger
+
+    register_publish(app, st, _auth, PEOPLE)
     return app
 
 

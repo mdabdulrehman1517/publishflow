@@ -258,6 +258,7 @@ def update_draft(
         ).scalar_one_or_none()
         if current is None:
             raise not_found("Draft")
+        refuse_if_publish_barrier(current)
         if current.status not in {s.value for s in EDITABLE_STATUSES}:
             raise AppError(
                 409,
@@ -416,6 +417,43 @@ def authorize_action(ctx: ClientContext, action: str) -> None:
     ctx.require(needed)  # permission first, so state is never revealed to an unauthorized caller
 
 
+def reconcile(db: Session, ctx: ClientContext, post_id: uuid.UUID, *, expected_version: int, note: str | None,
+              request_id: str | None) -> DraftOut:
+    """Prompt 6: request READ-ONLY reconciliation of a held post (UNKNOWN_PUBLISH / PUBLISHED_ID_PENDING).
+    Schedules a bounded number of provider reads of the exact container named by the post's intent and
+    records a review note. It cannot publish, re-send, or assert any outcome: only provider evidence moves
+    the post."""
+    ctx.require("post.reconcile")
+    from ..dispatch import publisher
+    _load(db, ctx, post_id)  # 404 policy first (another client's post looks missing)
+    post = db.execute(select(ScheduledPost).where(ScheduledPost.id == post_id, ScheduledPost.client_id == ctx.client.id)
+                      .with_for_update().execution_options(populate_existing=True)).scalar_one()
+    if post.status not in ("UNKNOWN_PUBLISH", "PUBLISHED_ID_PENDING"):
+        raise AppError(409, ErrorCode.INVALID_TRANSITION,
+                       f"Reconciliation is only for posts held after a publish attempt (this one is {post.status}).",
+                       details={"status": post.status})
+    if post.version != expected_version:
+        raise AppError(409, ErrorCode.VERSION_CONFLICT, "This post was changed elsewhere. Reload and try again.",
+                       details={"current_version": post.version})
+    publisher.request_reconcile(db, post, ctx.user.id, note)
+    audit(db, ctx, post=post, event_type="post.reconcile_requested", from_status=post.status,
+          to_status=post.status, revision_no=post.current_revision_no, request_id=request_id,
+          details={"note_chars": len(note or "")})
+    db.commit()
+    return _out(db, *_load(db, ctx, post_id), ctx)
+
+
+def refuse_if_publish_barrier(post: ScheduledPost) -> None:
+    """Prompt 6 logical-post barrier (every user mutation path): once a final publish intent is committed,
+    nothing may edit, reschedule, cancel, approve, resubmit or reopen the post. A DB trigger enforces it too."""
+    if post.publish_barrier_at is not None:
+        at = post.publish_barrier_at.isoformat()
+        raise AppError(409, ErrorCode.PUBLISH_IN_FLIGHT,
+                       f"A final publish intent was committed for this post at {at} (simulated publishing). It can "
+                       "no longer be edited, rescheduled, cancelled or resubmitted; only read-only reconciliation "
+                       "is possible.", details={"status": post.status, "intent_committed_at": at})
+
+
 def transition(
     db: Session,
     ctx: ClientContext,
@@ -438,6 +476,7 @@ def transition(
     # Canonical order post -> connection -> actions (the dispatcher uses the same suffix).
     post = db.execute(select(ScheduledPost).where(ScheduledPost.id == post.id, ScheduledPost.client_id == ctx.client.id)
                       .with_for_update().execution_options(populate_existing=True)).scalar_one()
+    refuse_if_publish_barrier(post)
     t = find_transition(PostStatus(post.status), action)
     if t is None or t.actor != "user":
         raise AppError(

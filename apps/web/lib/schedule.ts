@@ -98,7 +98,7 @@ export function ambiguousOffsets(p: Problem | undefined): string[] {
 }
 
 // ---- Prompt 5: background dispatch view (server-rendered; the UI only formats it) --------------------
-export type DispatchTone = "neutral" | "info" | "warn" | "error";
+export type DispatchTone = "neutral" | "info" | "warn" | "error" | "success";
 export type DispatchView = {
   state: string; label: string; tone: DispatchTone; simulated: true;
   prepare_at: string | null; due_at: string | null; deadline_at: string | null;
@@ -106,6 +106,16 @@ export type DispatchView = {
   next_action: string | null; next_action_at: string | null; reason: string | null;
   last_step: string | null; last_step_status: string | null; last_error_code: string | null;
   attempts: number; deliveries: number; retry_at: string | null; allowed: string[]; dispatcher_enabled: boolean;
+  // Prompt 6 (simulated publishing; present only for posts authorized to publish to the LOCAL simulator)
+  publish_mode?: "simulated" | null; publish_stage?: string | null; publish_reason?: string | null;
+  containers?: PublishContainer[]; intent?: PublishIntent | null; provider_media_id?: string | null;
+  published_at?: string | null; publish_confirmed_at?: string | null;
+  reconcile_reads?: number; reconcile_budget?: number; can_reconcile?: boolean;
+};
+export type PublishContainer = { ordinal: number; build: number; kind: string; status: string; polls: number };
+export type PublishIntent = {
+  status: string; committed_at: string | null; send_started_at: string | null; resolved_at: string | null;
+  outcome_code: string | null;
 };
 export type DispatchStatus = {
   simulation_only: true; publishing_disabled: true; dispatch_enabled: boolean; config_problem: string | null;
@@ -116,13 +126,15 @@ export type DispatchStatus = {
   components: { component: string; state: string; age_s: number | null }[]; can_pause: boolean;
 };
 
-/** Tailwind classes per tone. There is deliberately NO green/success style: nothing here publishes, and a
- *  simulated handoff must never look like a published post. */
+/** Tailwind classes per tone. The ONLY success style belongs to a SIMULATED publication, and it is always
+ *  rendered next to the "simulation · no real Instagram post" badge (DispatchState); a Phase 5 handoff is
+ *  never success. */
 export const TONE_CLASS: Record<DispatchTone, string> = {
   neutral: "bg-stone-100 text-stone-800",
   info: "bg-sky-100 text-sky-900",
   warn: "bg-amber-100 text-amber-900",
   error: "bg-red-100 text-red-900",
+  success: "bg-teal-100 text-teal-900",
 };
 export const toneClass = (t: string): string => TONE_CLASS[(t in TONE_CLASS ? t : "neutral") as DispatchTone];
 
@@ -146,6 +158,24 @@ const REASONS: Record<string, string> = {
   connection_generation_changed: "The account was reconnected; reschedule to confirm it",
   approval_missing: "Needs approval", storage_unavailable: "Media storage was unavailable",
   delivery_exhausted: "Could not be delivered to a worker", attempts_exhausted: "Preparation kept failing",
+  quota_exhausted: "The simulated account's publishing quota is used up; waiting",
+  quota_unavailable: "The quota could not be read; waiting (no quota is guessed)",
+  quota_shape_changed: "The quota answer had an unexpected shape; waiting",
+  quota_stale: "The quota reading is out of date; re-reading",
+  container_processing_timeout: "The simulated container never finished processing",
+  sender_lost: "The sender stopped after the request may have left; checking by reads only",
+  held_reconcile_exhausted: "Read-only checks are used up; a reconcile request is needed",
+  provider_disabled: "Publishing to the simulator is not enabled",
 };
+
+/** Plain-language stage of a simulated publication (server codes; unknown codes are shown as-is). */
+const STAGES: Record<string, string> = {
+  creating_containers: "creating containers", processing: "containers processing",
+  ready_waiting_for_due: "ready, waiting for the due time", authorized: "authorized, preparing",
+  intent_committed: "final intent committed", sending: "publish request in flight",
+  reconciling: "reconciling by reads", withheld_unsent: "withheld: never sent", abandoned_unsent: "abandoned: never sent",
+  sender_lost: "sender lost: outcome unknown", held_reconcile_exhausted: "held: read budget used",
+};
+export const stageText = (code: string | null | undefined): string | null => (code ? STAGES[code] ?? code : null);
 /** Plain-language reason for a server code; unknown codes are shown as the code itself (never raw data). */
 export const reasonText = (code: string | null): string | null => (code ? REASONS[code] ?? code : null);

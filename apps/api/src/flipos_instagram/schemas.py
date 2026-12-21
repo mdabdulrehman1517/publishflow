@@ -140,6 +140,39 @@ class DispatchViewOut(BaseModel):
     retry_at: datetime | None = None
     allowed: list[str] = Field(default_factory=list)
     dispatcher_enabled: bool = False
+    # --- Prompt 6: simulated publishing (all ids opaque and simulator-namespaced; nothing real) ---
+    publish_mode: str | None = None              # 'simulated' when this post is authorized to publish to the simulator
+    publish_stage: str | None = None             # safe stage label (creating_containers, processing, sending...)
+    publish_reason: str | None = None            # safe code of the last hold (quota_unavailable, sender_lost...)
+    containers: list[PublishContainerOut] = Field(default_factory=list)
+    intent: PublishIntentOut | None = None
+    provider_media_id: str | None = None
+    published_at: datetime | None = None         # local confirmation (database time)
+    publish_confirmed_at: datetime | None = None
+    reconcile_reads: int = 0
+    reconcile_budget: int = 0
+    can_reconcile: bool = False
+
+
+class PublishContainerOut(BaseModel):
+    ordinal: int
+    build: int
+    kind: str
+    status: str
+    polls: int = 0
+
+
+class PublishIntentOut(BaseModel):
+    status: str
+    committed_at: datetime
+    send_started_at: datetime | None = None
+    resolved_at: datetime | None = None
+    outcome_code: str | None = None
+
+
+class ReconcileIn(Strict):
+    expected_version: int = Field(ge=1)
+    note: str | None = Field(default=None, max_length=500)
 
 
 class DispatchPauseIn(Strict):
@@ -267,6 +300,7 @@ class ImportCommitIn(Strict):
     destination: DestinationIn
 
 
+DispatchViewOut.model_rebuild()
 DraftOut.model_rebuild()
 DraftList.model_rebuild()
 

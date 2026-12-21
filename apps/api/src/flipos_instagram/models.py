@@ -4,7 +4,9 @@ Tenant rule: every tenant-owned table carries ``client_id`` and every cross-tabl
 tenant-owned rows is a COMPOSITE foreign key ``(x_id, client_id)`` so a row can never point at another
 tenant's row, even with a direct SQL insert.
 
-Deferred tables (created by the phase that uses them): publish intents/attempts and provider_events (P6).
+Prompt 6 (migration 0006) adds publish_containers, publish_intents, publish_evidence,
+publish_quota_observations and publish_quota_reservations, a ``work_key`` on dispatch actions/executions,
+the logical-post publish barrier and publish columns on scheduled_posts.
 Prompt 5 (migration 0005) adds dispatch_actions, dispatch_outbox, dispatch_executions,
 dispatch_deliveries, dispatch_pauses, dispatch_control_events, dispatch_heartbeats and four observed
 dispatch columns on scheduled_posts. Prompt 4 (migration 0004) adds schedule/target columns, import_previews,
@@ -509,6 +511,33 @@ class ScheduledPost(Base):
             "status <> 'PUBLISHED' OR (provider_media_id IS NOT NULL AND published_at IS NOT NULL)",
             name="published_needs_evidence",
         ),
+        # --- Prompt 6 (migration 0006): the logical-post publish barrier and evidence-backed outcomes ---
+        CheckConstraint(
+            "status NOT IN ('PUBLISHING', 'UNKNOWN_PUBLISH', 'PUBLISHED_ID_PENDING') OR publish_barrier_at IS NOT NULL",
+            name="uncertain_needs_barrier",
+        ),
+        CheckConstraint(
+            "publish_barrier_at IS NULL OR status IN ('PUBLISHING', 'UNKNOWN_PUBLISH', 'PUBLISHED_ID_PENDING', "
+            "'PUBLISHED')", name="barrier_holds_post_intent_status",
+        ),
+        CheckConstraint(
+            "status <> 'PUBLISHED_ID_PENDING' OR (publish_evidence_id IS NOT NULL AND publish_confirmed_at IS NOT NULL"
+            " AND provider_media_id IS NULL)", name="id_pending_needs_evidence",
+        ),
+        CheckConstraint("status <> 'PUBLISHED' OR publish_barrier_at IS NULL OR publish_evidence_id IS NOT NULL",
+                        name="published_has_evidence_row"),
+        CheckConstraint("publish_mode IS NULL OR publish_mode = 'simulated'", name="publish_mode_valid"),
+        CheckConstraint("(publish_mode IS NULL) = (publish_generation IS NULL)", name="publish_mode_bound"),
+        Index(
+            "uq_scheduled_posts_media_per_destination",
+            "target_environment",
+            "target_account_id",
+            "provider_media_id",
+            unique=True,
+            postgresql_where=text("provider_media_id IS NOT NULL"),
+        ),
+        Index("ix_scheduled_posts_publish_next", "publish_next_at",
+              postgresql_where=text("publish_next_at IS NOT NULL")),
         CheckConstraint(
             "approved_revision_no IS NULL OR approved_revision_no <= current_revision_no",
             name="approved_revision_known",
@@ -616,6 +645,18 @@ class ScheduledPost(Base):
     prepared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     handed_off_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     missed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # --- Prompt 6: simulated publishing (see dispatch/publisher.py) ---
+    publish_mode: Mapped[str | None] = mapped_column(String(12))          # 'simulated' = authorized
+    publish_generation: Mapped[int | None] = mapped_column(Integer)       # schedule generation authorized
+    publish_stage: Mapped[str | None] = mapped_column(String(32))         # safe provider stage label
+    publish_reason: Mapped[str | None] = mapped_column(String(48))        # safe code of the last hold
+    publish_next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # durable next step
+    publish_barrier_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # intent committed
+    publish_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # local observation
+    provider_published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # provider's time
+    publish_evidence_id: Mapped[int | None] = mapped_column(BigInteger)
+    reconcile_reads: Mapped[int] = mapped_column(SmallInteger, server_default="0")
+    reconcile_budget: Mapped[int] = mapped_column(SmallInteger, server_default="0")
 
 
 class PostRevision(Base):
@@ -894,7 +935,13 @@ class ImportRecord(Base):
 # revision/generation an action is for, who holds it (lease + fence), whether it finished. Redis only
 # carries opaque wake-up messages (action id + delivery sequence) that may be lost or duplicated.
 # --------------------------------------------------------------------------------------------------
-DISPATCH_STEPS = ("PREPARE", "HANDOFF")
+LOCAL_STEPS = ("PREPARE", "HANDOFF")
+# Prompt 6 provider steps. Each has a non-empty work_key (exact child ordinal, container build, poll or
+# read sequence); Phase 5 steps keep work_key '' so their identities are unchanged.
+PROVIDER_STEPS = ("CREATE_CONTAINER", "POLL_CONTAINER", "PUBLISH", "RECONCILE")
+DISPATCH_STEPS = LOCAL_STEPS + PROVIDER_STEPS
+_WORK_KEY_CHECK = ("(step IN ('PREPARE', 'HANDOFF')) = (work_key = '') AND "
+                   "work_key ~ '^[a-z0-9.]{0,64}$'")
 ACTION_STATUSES = ("QUEUED", "CLAIMED", "RETRY_WAIT", "SUCCEEDED", "SUPERSEDED", "FAILED", "EXHAUSTED")
 ACTION_OPEN_STATUSES = ("QUEUED", "CLAIMED", "RETRY_WAIT")
 OUTBOX_STATUSES = ("PENDING", "LEASED", "SENT", "ABANDONED")
@@ -910,8 +957,9 @@ class DispatchAction(Base):
     __tablename__ = "dispatch_actions"
     __table_args__ = (
         UniqueConstraint("id", "client_id", name="uq_dispatch_actions_id_client_id"),
-        UniqueConstraint("post_id", "revision_no", "schedule_generation", "step",
+        UniqueConstraint("post_id", "revision_no", "schedule_generation", "step", "work_key",
                          name="uq_dispatch_actions_logical"),
+        CheckConstraint(_WORK_KEY_CHECK, name="work_key_valid"),
         ForeignKeyConstraint(["post_id", "client_id"], ["scheduled_posts.id", "scheduled_posts.client_id"],
                              name="fk_dispatch_actions_post"),
         ForeignKeyConstraint(["post_id", "revision_no"], ["post_revisions.post_id", "post_revisions.revision_no"],
@@ -935,7 +983,8 @@ class DispatchAction(Base):
     revision_no: Mapped[int] = mapped_column(Integer)
     schedule_generation: Mapped[int] = mapped_column(Integer)
     connection_generation: Mapped[int] = mapped_column(Integer)
-    step: Mapped[str] = mapped_column(String(12))
+    step: Mapped[str] = mapped_column(String(20))
+    work_key: Mapped[str] = mapped_column(String(64), server_default="")
     status: Mapped[str] = mapped_column(String(12), server_default="QUEUED")
     delivery_seq: Mapped[int] = mapped_column(Integer, server_default="0")
     fence: Mapped[int] = mapped_column(BigInteger, server_default="0")
@@ -996,7 +1045,9 @@ class DispatchExecution(Base):
 
     __tablename__ = "dispatch_executions"
     __table_args__ = (
-        UniqueConstraint("post_id", "revision_no", "schedule_generation", "step", name="uq_dispatch_executions_once"),
+        UniqueConstraint("post_id", "revision_no", "schedule_generation", "step", "work_key",
+                         name="uq_dispatch_executions_once"),
+        CheckConstraint(_WORK_KEY_CHECK, name="work_key_valid"),
         ForeignKeyConstraint(["action_id", "client_id"], ["dispatch_actions.id", "dispatch_actions.client_id"],
                              name="fk_dispatch_executions_action"),
         CheckConstraint(_in("step", DISPATCH_STEPS), name="step_valid"),
@@ -1008,7 +1059,8 @@ class DispatchExecution(Base):
     post_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     revision_no: Mapped[int] = mapped_column(Integer)
     schedule_generation: Mapped[int] = mapped_column(Integer)
-    step: Mapped[str] = mapped_column(String(12))
+    step: Mapped[str] = mapped_column(String(20))
+    work_key: Mapped[str] = mapped_column(String(64), server_default="")
     action_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     fence: Mapped[int] = mapped_column(BigInteger)
     mode: Mapped[str] = mapped_column(String(12))
@@ -1086,3 +1138,202 @@ class DispatchHeartbeat(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+
+
+# --------------------------------------------------------------------------------------------------
+# Prompt 6 (migration 0006): simulated publishing. A publication is a NON-transactional external side
+# effect: these tables record what was asked, what the provider said, and who held the one send
+# authority, so uncertainty can be reconciled instead of re-sent. Provider ids are opaque strings in the
+# connection's namespace ('sim:' for the simulator) and are unique per provider environment + account.
+# --------------------------------------------------------------------------------------------------
+CONTAINER_STATUSES = ("CREATING", "CREATE_UNKNOWN", "IN_PROGRESS", "FINISHED", "ERROR", "EXPIRED", "PUBLISHED",
+                      "UNKNOWN")
+WIRE_KINDS = ("IMAGE", "REELS", "STORIES", "CAROUSEL", "CAROUSEL_IMAGE", "CAROUSEL_VIDEO")
+INTENT_STATUSES = ("COMMITTED", "SENDING", "WITHHELD", "ABANDONED", "CONFIRMED", "CONFIRMED_ID_PENDING", "UNCERTAIN")
+RESERVATION_STATUSES = ("HELD", "CONSUMED", "UNCERTAIN", "RELEASED")
+
+
+class PublishContainer(Base):
+    """One provider container build: ordinal 0 = the publishable parent (or the single item), 1..n =
+    carousel children in their approved order. ``build`` increases only when a PROVABLY-unsent container
+    is rebuilt (expired, failed, or its create response was lost). Never published unless it is the exact
+    parent named by a publish intent."""
+
+    __tablename__ = "publish_containers"
+    __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_publish_containers_id_client_id"),
+        UniqueConstraint("post_id", "revision_no", "schedule_generation", "ordinal", "build",
+                         name="uq_publish_containers_build"),
+        ForeignKeyConstraint(["post_id", "client_id"], ["scheduled_posts.id", "scheduled_posts.client_id"],
+                             name="fk_publish_containers_post"),
+        ForeignKeyConstraint(["asset_id", "client_id"], ["upload_assets.id", "upload_assets.client_id"],
+                             name="fk_publish_containers_asset"),
+        CheckConstraint(_in("status", CONTAINER_STATUSES), name="status_valid"),
+        CheckConstraint(_in("wire_kind", WIRE_KINDS), name="wire_kind_valid"),
+        CheckConstraint("ordinal >= 0 AND build >= 1 AND polls >= 0", name="counters_valid"),
+        CheckConstraint("(ordinal = 0) = (wire_kind NOT IN ('CAROUSEL_IMAGE', 'CAROUSEL_VIDEO'))",
+                        name="children_are_items"),
+        CheckConstraint("status IN ('CREATING', 'CREATE_UNKNOWN') OR provider_container_id IS NOT NULL",
+                        name="created_has_id"),
+        CheckConstraint("provider_environment IN ('simulated', 'live')", name="environment_valid"),
+        Index("uq_publish_containers_provider_id", "provider_environment", "provider_account_id",
+              "provider_container_id", unique=True, postgresql_where=text("provider_container_id IS NOT NULL")),
+        Index("ix_publish_containers_post", "post_id", "schedule_generation", "ordinal"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    post_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    revision_no: Mapped[int] = mapped_column(Integer)
+    schedule_generation: Mapped[int] = mapped_column(Integer)
+    ordinal: Mapped[int] = mapped_column(SmallInteger)
+    build: Mapped[int] = mapped_column(SmallInteger)
+    wire_kind: Mapped[str] = mapped_column(String(16))
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    asset_sha256: Mapped[str | None] = mapped_column(String(64))
+    provider_environment: Mapped[str] = mapped_column(String(20))
+    provider_account_id: Mapped[str] = mapped_column(Text)
+    connection_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    connection_generation: Mapped[int] = mapped_column(Integer)
+    provider_container_id: Mapped[str | None] = mapped_column(Text)
+    children: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))  # parent: ordered child ids
+    status: Mapped[str] = mapped_column(String(16), server_default="CREATING")
+    provider_status: Mapped[str | None] = mapped_column(String(24))   # last status_code read (validated enum)
+    error_code: Mapped[str | None] = mapped_column(String(48))
+    polls: Mapped[int] = mapped_column(SmallInteger, server_default="0")
+    action_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+    provider_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # id received (DB time)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+
+
+class PublishIntent(Base):
+    """THE final-publish intent of a logical post: at most ONE per post, ever (unique post_id), whatever
+    its revision, generation or connection. Only the execution whose transaction inserted it may ever
+    move it COMMITTED -> SENDING (conditional on its permit and fence) and issue the one request. Anyone
+    else may only read the provider and record evidence against it."""
+
+    __tablename__ = "publish_intents"
+    __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_publish_intents_id_client_id"),
+        UniqueConstraint("post_id", name="uq_publish_intents_post"),
+        UniqueConstraint("permit", name="uq_publish_intents_permit"),
+        ForeignKeyConstraint(["post_id", "client_id"], ["scheduled_posts.id", "scheduled_posts.client_id"],
+                             name="fk_publish_intents_post"),
+        ForeignKeyConstraint(["container_id", "client_id"], ["publish_containers.id", "publish_containers.client_id"],
+                             name="fk_publish_intents_container"),
+        ForeignKeyConstraint(["action_id", "client_id"], ["dispatch_actions.id", "dispatch_actions.client_id"],
+                             name="fk_publish_intents_action"),
+        CheckConstraint(_in("status", INTENT_STATUSES), name="status_valid"),
+        CheckConstraint("provider_environment IN ('simulated', 'live')", name="environment_valid"),
+        CheckConstraint("(status IN ('COMMITTED', 'WITHHELD', 'ABANDONED')) = (send_started_at IS NULL)",
+                        name="send_started_consistent"),
+        CheckConstraint("status <> 'CONFIRMED' OR provider_media_id IS NOT NULL", name="confirmed_has_media_id"),
+        Index("ix_publish_intents_open", "status", postgresql_where=text("status IN ('COMMITTED', 'SENDING')")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    post_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    revision_no: Mapped[int] = mapped_column(Integer)
+    schedule_generation: Mapped[int] = mapped_column(Integer)
+    provider_environment: Mapped[str] = mapped_column(String(20))
+    provider_account_id: Mapped[str] = mapped_column(Text)
+    connection_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    connection_generation: Mapped[int] = mapped_column(Integer)
+    container_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    provider_container_id: Mapped[str] = mapped_column(Text)        # the creation_id that may be sent
+    action_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    fence: Mapped[int] = mapped_column(BigInteger)
+    permit: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))   # send authority token (never in a message)
+    sender: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(24), server_default="COMMITTED")
+    committed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    send_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome_code: Mapped[str | None] = mapped_column(String(48))
+    provider_media_id: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+
+
+EVIDENCE_KINDS = ("CREATE", "STATUS_READ", "PUBLISH_RESPONSE", "RECONCILE_READ", "QUOTA_READ", "SEND_WITHHELD",
+                  "SENDER_LOST", "REVIEW_NOTE")
+
+
+class PublishEvidence(Base):
+    """Append-only record of every provider observation and review note (safe fields only: ids, typed
+    outcome codes, latency, trace references). Never headers, bodies, captions, URLs or tokens."""
+
+    __tablename__ = "publish_evidence"
+    __table_args__ = (
+        UniqueConstraint("id", "post_id", name="uq_publish_evidence_id_post"),
+        ForeignKeyConstraint(["post_id", "client_id"], ["scheduled_posts.id", "scheduled_posts.client_id"],
+                             name="fk_publish_evidence_post"),
+        CheckConstraint(_in("kind", EVIDENCE_KINDS), name="kind_valid"),
+        Index("ix_publish_evidence_post", "post_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    post_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    intent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    container_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    kind: Mapped[str] = mapped_column(String(20))
+    outcome: Mapped[str] = mapped_column(String(48))
+    provider_status: Mapped[str | None] = mapped_column(String(24))
+    provider_media_id: Mapped[str | None] = mapped_column(Text)
+    authoritative: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    mode: Mapped[str] = mapped_column(String(12), server_default="simulated")
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    action_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    fence: Mapped[int | None] = mapped_column(BigInteger)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PublishQuotaObservation(Base):
+    """A timestamped, validated read of the provider's publishing-quota endpoint for ONE destination
+    (provider environment + opaque account id), or the reason it could not be used. Append-only."""
+
+    __tablename__ = "publish_quota_observations"
+    __table_args__ = (
+        CheckConstraint("provider_environment IN ('simulated', 'live')", name="environment_valid"),
+        CheckConstraint("(outcome = 'ok') = (quota_usage IS NOT NULL AND quota_total IS NOT NULL)", name="ok_has_values"),
+        CheckConstraint("quota_usage IS NULL OR (quota_usage >= 0 AND quota_total >= 1)", name="values_valid"),
+        Index("ix_publish_quota_observations_dest", "provider_environment", "provider_account_id",
+              text("observed_at DESC")),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    provider_environment: Mapped[str] = mapped_column(String(20))
+    provider_account_id: Mapped[str] = mapped_column(Text)
+    outcome: Mapped[str] = mapped_column(String(32))
+    quota_usage: Mapped[int | None] = mapped_column(Integer)
+    quota_total: Mapped[int | None] = mapped_column(Integer)
+    quota_duration_s: Mapped[int | None] = mapped_column(Integer)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PublishQuotaReservation(Base):
+    """One publishable parent's claim on the destination's rolling publication quota (not per child).
+    HELD before the intent; CONSUMED on confirmed publication; UNCERTAIN while the outcome is unknown
+    (never released blindly; it stops counting only when its rolling window has passed); RELEASED only
+    when provably unsent."""
+
+    __tablename__ = "publish_quota_reservations"
+    __table_args__ = (
+        UniqueConstraint("post_id", name="uq_publish_quota_reservations_post"),
+        ForeignKeyConstraint(["post_id", "client_id"], ["scheduled_posts.id", "scheduled_posts.client_id"],
+                             name="fk_publish_quota_reservations_post"),
+        CheckConstraint(_in("status", RESERVATION_STATUSES), name="status_valid"),
+        CheckConstraint("provider_environment IN ('simulated', 'live')", name="environment_valid"),
+        Index("ix_publish_quota_reservations_dest", "provider_environment", "provider_account_id", "status"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    post_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    provider_environment: Mapped[str] = mapped_column(String(20))
+    provider_account_id: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12))
+    window_s: Mapped[int] = mapped_column(Integer)
+    reserved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

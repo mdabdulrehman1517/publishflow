@@ -7,7 +7,7 @@ from fastapi import APIRouter, Header, Query, Request, Response
 
 from ..auth import ClientDep, ClientMutationDep, DbDep
 from ..errors import err
-from ..schemas import DraftCreate, DraftList, DraftOut, DraftUpdate, TransitionIn
+from ..schemas import DraftCreate, DraftList, DraftOut, DraftUpdate, ReconcileIn, TransitionIn
 from ..services import drafts as svc
 from ..services.idempotency import Outcome, run_idempotent
 
@@ -75,6 +75,14 @@ def update(draft_id: uuid.UUID, body: DraftUpdate, ctx: ClientMutationDep, db: D
         # exclude_unset: "format omitted" (keep) and "format: null" (clear) must not hash alike
         key=idempotency_key, payload=body.model_dump(mode="json", exclude_unset=True), execute=execute)
     return _respond(response, outcome, replayed)
+
+
+@router.post("/{draft_id}/reconcile", response_model=DraftOut, responses=err(401, 403, 404, 409, 422, 429))
+def reconcile(draft_id: uuid.UUID, body: ReconcileIn, ctx: ClientMutationDep, db: DbDep, request: Request):
+    """Read-only reconciliation of a post held after a (simulated) publish attempt: schedules bounded
+    provider READS and records a review note. It never publishes, re-sends or marks anything published."""
+    return svc.reconcile(db, ctx, draft_id, expected_version=body.expected_version, note=body.note,
+                         request_id=_rid(request))
 
 
 @router.post("/{draft_id}/transitions", response_model=DraftOut,

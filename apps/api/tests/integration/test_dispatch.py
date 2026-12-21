@@ -667,9 +667,7 @@ def test_t5_15_uncertain_publish_states_are_read_only(world, session_for, sim, m
         claim = worker.claim(s, payload, "worker:lost")
     assert claim is not None
     # fixture: an earlier phase left this post in an uncertain provider state with a stale claim
-    db.execute(update(ScheduledPost).where(ScheduledPost.id == uuid.UUID(pid))
-               .values(status=status, provider_container_id="fixture-container"))
-    db.commit()
+    dfw.quarantine_fixture(db, uuid.UUID(pid), status, claim.action_id)   # 0006: barrier + intent required
     snap = lambda: ([(a.status, a.fence, a.delivery_seq, a.lease_expires_at) for a in dfw.actions(db, pid)],  # noqa: E731
                     dfw.post(db, pid).status, dfw.post(db, pid).updated_at)
     before = snap()

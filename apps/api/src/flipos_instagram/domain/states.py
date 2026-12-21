@@ -33,6 +33,10 @@ class PostStatus(StrEnum):
     # publisher. Nothing was sent anywhere; this is never PUBLISHED.
     PREPARED = "PREPARED"
     AWAITING_PUBLISHER = "AWAITING_PUBLISHER"
+    # Prompt 6: authoritative, container-specific evidence says the post WAS published, but no media id
+    # could be recovered. Never set from client input; only a system evidence transition leaves it (to
+    # PUBLISHED, after a reliable id recovery).
+    PUBLISHED_ID_PENDING = "PUBLISHED_ID_PENDING"
 
 
 S = PostStatus
@@ -42,6 +46,7 @@ UNSCHEDULED_STATUSES = frozenset({S.DRAFT, S.AWAITING_APPROVAL, S.CANCELLED})
 
 # No outgoing transition at all.
 TERMINAL_STATUSES = frozenset({S.PUBLISHED, S.CANCELLED, S.FAILED})
+# (PUBLISHED_ID_PENDING is not terminal: a later system read may recover the id and move it to PUBLISHED.)
 
 # Statuses in which the caption/revision may be edited. Prompt 4: a saved schedule (PENDING) or a post
 # awaiting review may be edited too; the edit is re-validated, makes a new revision and a new schedule
@@ -55,9 +60,16 @@ EDITABLE_STATUSES = frozenset({S.DRAFT, S.AWAITING_APPROVAL, S.PENDING}) | DISPA
 SCHEDULED_EDIT_STATUSES = frozenset({S.AWAITING_APPROVAL, S.PENDING}) | DISPATCH_HELD_STATUSES
 RESCHEDULABLE_STATUSES = frozenset({S.AWAITING_APPROVAL, S.PENDING, S.BLOCKED_AUTH}) | DISPATCH_HELD_STATUSES
 # Unsent scheduled work: subject to the lateness deadline (becomes MISSED once it has passed).
-UNSENT_STATUSES = frozenset({S.PENDING, S.BLOCKED_AUTH}) | DISPATCH_HELD_STATUSES
-# Possibly sent: never re-driven by any scanner, retry, resume or watchdog. Read-only reconciliation.
-QUARANTINED_STATUSES = frozenset({S.PUBLISHING, S.UNKNOWN_PUBLISH})
+# Prompt 6: AWAITING_PUBLISHER is provably unsent too (no publish intent can exist in it: the intent and
+# the move to PUBLISHING are one transaction). The missed pass applies it only to posts authorized for
+# simulated publishing; a Phase 5 handoff record is left exactly as it was.
+UNSENT_STATUSES = frozenset({S.PENDING, S.BLOCKED_AUTH, S.AWAITING_PUBLISHER}) | DISPATCH_HELD_STATUSES
+# Possibly sent, or sent: never re-driven by any scanner, retry, resume or watchdog. Reads only.
+QUARANTINED_STATUSES = frozenset({S.PUBLISHING, S.UNKNOWN_PUBLISH, S.PUBLISHED_ID_PENDING})
+# Prompt 6: once a publish intent was committed for a logical post, these are the ONLY statuses it may
+# ever hold again (a DB trigger enforces it too). No edit, cancel, reschedule, retry, recovery, import or
+# reconnect can move it back into scheduling.
+POST_INTENT_STATUSES = frozenset({S.PUBLISHING, S.UNKNOWN_PUBLISH, S.PUBLISHED_ID_PENDING, S.PUBLISHED})
 
 
 @dataclass(frozen=True)
@@ -101,10 +113,10 @@ TRANSITIONS: tuple[Transition, ...] = (
     T("resolve_to_pending", S.NEEDS_REVIEW, S.PENDING, "user", "post.resolve", True),
     T("resolve_to_draft", S.NEEDS_REVIEW, S.DRAFT, "user", "post.resolve"),
     T("reschedule", S.MISSED, S.DRAFT, "user", "post.schedule"),
-    # reconciliation of an uncertain publish: the ONLY exits from UNKNOWN_PUBLISH
-    T("reconcile_published", S.UNKNOWN_PUBLISH, S.PUBLISHED, "user", "post.reconcile"),
-    T("reconcile_inconclusive", S.UNKNOWN_PUBLISH, S.NEEDS_REVIEW, "user", "post.reconcile"),
-    T("reconcile_failed", S.UNKNOWN_PUBLISH, S.FAILED, "user", "post.reconcile"),
+    # Prompt 6: the former user reconciliation assertions (reconcile_published / _inconclusive / _failed)
+    # are REMOVED: no client-provided claim may mark a post published or failed, and nothing may move a
+    # post with a publish intent back to review or scheduling. Operators request read-only reconciliation
+    # through POST .../reconcile (it schedules provider reads and records review notes only).
     # --- system-driven (no HTTP route in this phase) ------------------------------------------
     T("enqueue", S.PENDING, S.QUEUED, "system", None),
     T("miss", S.PENDING, S.MISSED, "system", None),
@@ -115,12 +127,20 @@ TRANSITIONS: tuple[Transition, ...] = (
     T("prepare_blocked_auth", S.PREPARING, S.BLOCKED_AUTH, "system", None),
     T("prepare_needs_review", S.PREPARING, S.NEEDS_REVIEW, "system", None),
     T("prepare_failed", S.PREPARING, S.FAILED, "system", None),
-    T("start_publishing", S.READY, S.PUBLISHING, "system", None),
-    T("publish_succeeded", S.PUBLISHING, S.PUBLISHED, "system", None),
-    T("publish_unknown", S.PUBLISHING, S.UNKNOWN_PUBLISH, "system", None),
-    T("publish_retry_proven_unsubmitted", S.PUBLISHING, S.RETRY_WAIT, "system", None),
-    T("publish_blocked_auth", S.PUBLISHING, S.BLOCKED_AUTH, "system", None),
-    T("publish_failed", S.PUBLISHING, S.FAILED, "system", None),
+    # Prompt 6: the old READY->PUBLISHING and PUBLISHING->RETRY_WAIT/BLOCKED_AUTH/FAILED placeholders are
+    # removed. After the intent commit there is no way back into scheduling (see POST_INTENT_STATUSES).
+    T("start_publishing", S.AWAITING_PUBLISHER, S.PUBLISHING, "system", None),   # intent committed
+    T("publish_succeeded", S.PUBLISHING, S.PUBLISHED, "system", None),          # valid success payload
+    T("publish_unknown", S.PUBLISHING, S.UNKNOWN_PUBLISH, "system", None),      # ambiguous / sender lost
+    T("publish_confirmed_id_pending", S.PUBLISHING, S.PUBLISHED_ID_PENDING, "system", None),
+    T("reconcile_published", S.UNKNOWN_PUBLISH, S.PUBLISHED, "system", None),   # evidence + media id
+    T("reconcile_id_pending", S.UNKNOWN_PUBLISH, S.PUBLISHED_ID_PENDING, "system", None),
+    T("id_recovered", S.PUBLISHED_ID_PENDING, S.PUBLISHED, "system", None),
+    # pre-intent provider work (provably unsent): blocked, review, missed
+    T("prepare_blocked_auth", S.AWAITING_PUBLISHER, S.BLOCKED_AUTH, "system", None),
+    T("provider_needs_review", S.PREPARED, S.NEEDS_REVIEW, "system", None),
+    T("provider_needs_review", S.AWAITING_PUBLISHER, S.NEEDS_REVIEW, "system", None),
+    T("miss", S.AWAITING_PUBLISHER, S.MISSED, "system", None),
     T("retry_resume", S.RETRY_WAIT, S.QUEUED, "system", None),
     T("retry_exhausted", S.RETRY_WAIT, S.FAILED, "system", None),
     T("retry_needs_review", S.RETRY_WAIT, S.NEEDS_REVIEW, "system", None),
@@ -144,6 +164,9 @@ TRANSITIONS: tuple[Transition, ...] = (
 # Which step a RETRY_WAIT post resumes at. UNKNOWN_PUBLISH is deliberately absent:
 # it can never resume normal dispatch.
 RESUME_STEPS = frozenset({"PREPARE", "CREATE_CONTAINER", "POLL_CONTAINER", "PUBLISH"})
+# (Prompt 6 provider steps never put the POST in RETRY_WAIT: their own action waits, with an exact
+# persisted work identity, while the post stays PREPARED/AWAITING_PUBLISHER. PUBLISH is never resumed
+# after an intent exists; only RECONCILE reads run then.)
 
 # Human-readable recovery action per non-happy status (for the UI and runbook).
 RECOVERY_ACTIONS: dict[PostStatus, tuple[str, ...]] = {
@@ -151,7 +174,9 @@ RECOVERY_ACTIONS: dict[PostStatus, tuple[str, ...]] = {
     S.BLOCKED_AUTH: ("resume_after_reconnect", "cancel"),
     S.NEEDS_REVIEW: ("resolve_to_pending", "resolve_to_draft", "cancel"),
     S.MISSED: ("reschedule", "cancel"),
-    S.UNKNOWN_PUBLISH: ("reconcile_published", "reconcile_inconclusive", "reconcile_failed"),
+    S.UNKNOWN_PUBLISH: ("request read-only reconciliation", "add a review note (no state change)"),
+    S.PUBLISHED_ID_PENDING: ("request read-only reconciliation (id recovery)",),
+    S.PUBLISHING: ("wait: the final request is in flight",),
     S.FAILED: ("duplicate as new draft (no state change on the failed post)",),
 }
 

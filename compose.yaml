@@ -34,6 +34,11 @@ x-api-env: &api-env
   # Prompt 5: the dispatcher's own switch, default OFF. The API only reads it to label posts truthfully
   # ("background dispatcher is off"); it never gets the broker URL.
   DISPATCH_ENABLED: ${DISPATCH_ENABLED:-false}
+  # Prompt 6: simulated publishing, default OFF. When on (and only with the simulated provider, local
+  # storage and a non-production APP_ENV) the dispatcher publishes to the LOCAL simulator, never Instagram.
+  # The simulator fetches media from the trusted Compose-internal API origin below (internal network only).
+  PUBLISH_SIMULATION_ENABLED: ${PUBLISH_SIMULATION_ENABLED:-false}
+  MEDIA_INTERNAL_BASE_URL: http://api:8000
 
 # Prompt 5: background dispatch. Same environment as the API (so the same mode refusals apply) plus the
 # broker. Missing REDIS_PASSWORD or DISPATCH_ENABLED=false only makes the dispatch services idle with a
@@ -102,6 +107,9 @@ services:
       - flipos_media:/data/media     # private media volume (never served directly, never public)
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
+    # backend (Prompt 6): the simulator fetches media deliveries from http://api:8000 over the internal
+    # network, and the internal-only dispatch worker reaches nothing else on the internet.
+    networks: [default, backend]
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
@@ -240,10 +248,19 @@ services:
       SIM_CLIENT_SECRET: ${SIM_CLIENT_SECRET:-}
       SIM_REDIRECT_URIS: http://localhost:${WEB_PORT:-3000}/api/instagram/callback
       SIM_EVENT_TARGET: http://api:8000/api/provider-events/simulated
+      # Prompt 6: durable publish ledger (independent of the app database) and the ONLY origin the
+      # simulator may fetch media from (exact scheme/host/port, no redirects).
+      SIM_STATE_FILE: /var/lib/meta-sim/ledger.json
+      SIM_MEDIA_ORIGIN: http://api:8000
+      # Fault/ledger admin routes: OFF unless an isolated test project turns them on (compose.e2e.yaml).
+      # The simulator module refuses to load at all when APP_ENV=production.
+      SIM_ADMIN_CONTROLS: ${SIM_ADMIN_CONTROLS:-false}
     volumes:
       - ./apps/api:/app
+      - meta_sim_state:/var/lib/meta-sim
     ports:
       - "127.0.0.1:${SIM_PORT:-8020}:8020"
+    networks: [default, backend]   # backend: the internal-only dispatch worker publishes to it
     restart: unless-stopped
 
 networks:
@@ -252,5 +269,6 @@ networks:
     internal: true   # no route to the internet; db, media-worker, redis and the dispatch services join it
 
 volumes:
+  meta_sim_state:    # simulator-only publish ledger (synthetic; created only when the sim profile runs)
   flipos_media:      # uploaded, staged and verified media bytes (back up together with flipos_pgdata)
   flipos_pgdata:

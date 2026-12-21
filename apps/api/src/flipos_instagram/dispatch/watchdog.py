@@ -9,8 +9,11 @@
 3. Actions CLAIMED past their lease (worker died, or is paused) -> back to QUEUED with a new delivery
    sequence (the next claim gets a new fence, so the old worker is fenced out). Attempts are bounded.
 4. Open actions whose post moved to another revision/generation -> SUPERSEDED.
-5. Quarantine report: PUBLISHING / UNKNOWN_PUBLISH posts are counted for reconciliation and NEVER
-   re-driven, resumed or turned into a new action, whatever their age or lease.
+5. Quarantine report: PUBLISHING / UNKNOWN_PUBLISH / PUBLISHED_ID_PENDING posts are counted for
+   reconciliation and NEVER re-driven, resumed or turned into a new action, whatever their age or lease.
+Prompt 6: an expired claim on a PUBLISH action whose post already holds an intent is NEVER re-armed: a
+COMMITTED intent becomes ABANDONED (provably unsent), a SENDING one UNCERTAIN (see publisher.sender_lost).
+Read-only RECONCILE actions are the only work re-armed on a held post.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ class WatchdogResult:
     claims_recovered: int = 0
     exhausted: int = 0
     superseded: int = 0
+    senders_lost: int = 0
     reconciliation_required: int = 0
     quarantined: list = field(default_factory=list)
 
@@ -51,12 +55,18 @@ def _exhaust(db: Session, post: ScheduledPost, a: DispatchAction, code: str, res
         status="EXHAUSTED", last_error_code=code, lease_owner=None, lease_expires_at=None, updated_at=func.now()))
     if post.generation == a.schedule_generation:
         action = {"QUEUED": "delivery_needs_review", "PREPARED": "delivery_needs_review",
-                  "PREPARING": "prepare_needs_review"}.get(post.status)
+                  "PREPARING": "prepare_needs_review",
+                  "AWAITING_PUBLISHER": "provider_needs_review" if a.step in core_provider_steps() else None,
+                  }.get(post.status)
         if action:
             core.move(db, post, action, event="dispatch.needs_review", dispatch_reason=code, next_action=None,
                       next_action_at=None, details={"action_id": str(a.id), "deliveries": a.deliveries,
                                                     "attempts": a.attempts})
     res.exhausted += 1
+
+
+def core_provider_steps() -> tuple[str, ...]:
+    return ("CREATE_CONTAINER", "POLL_CONTAINER", "PUBLISH", "RECONCILE")
 
 
 def _rearm(db: Session, a: DispatchAction, now, code: str) -> None:
@@ -90,7 +100,9 @@ def recover_lost(db: Session, res: WatchdogResult) -> None:
                           .order_by(DispatchAction.updated_at).limit(s.dispatch_sweep_batch)).scalars())
     for aid in ids:
         post, a = core.lock_post_then_action(db, aid)
-        if post is None or a is None or a.status != "QUEUED" or post.status in core.QUARANTINED:
+        if post is None or a is None or a.status != "QUEUED":
+            continue
+        if post.status in core.QUARANTINED and a.step != "RECONCILE":
             continue
         # Re-check under the lock: a claim or a fresh delivery may have happened since the unlocked scan.
         still_lost = db.execute(select(DispatchAction.id).where(
@@ -115,7 +127,12 @@ def recover_claims(db: Session, res: WatchdogResult) -> None:
         post, a = core.lock_post_then_action(db, aid)
         if post is None or a is None or a.status != "CLAIMED" or a.lease_expires_at >= clock.db_time(db):
             continue          # completed, renewed or taken by someone else since the scan
-        if post.status in core.QUARANTINED:
+        if a.step == "PUBLISH" and post.status in core.QUARANTINED:
+            from .publisher import sender_lost
+            sender_lost(db, post, a)            # never re-armed: ABANDONED (unsent) or UNCERTAIN (maybe sent)
+            res.senders_lost += 1
+            continue
+        if post.status in core.QUARANTINED and a.step != "RECONCILE":
             continue          # never re-driven, whatever the lease says (reported by quarantine_report)
         if a.attempts >= s.dispatch_max_attempts or a.deliveries >= s.dispatch_max_deliveries:
             _exhaust(db, post, a, "attempts_exhausted", res)

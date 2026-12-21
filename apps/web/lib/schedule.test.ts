@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ambiguousOffsets, describeWhen, inZone, nextMonth, pendingCommit, reasonText, runBounded, TONE_CLASS, toCsv, toneClass } from "./schedule";
+import { ambiguousOffsets, describeWhen, inZone, nextMonth, pendingCommit, reasonText, runBounded, stageText, TONE_CLASS, toCsv, toneClass } from "./schedule";
 
 describe("schedule helpers", () => {
   it("rebuilds a CSV that keeps commas, quotes, line breaks and emoji", () => {
@@ -44,10 +44,18 @@ describe("schedule helpers", () => {
       .toEqual(["+01:00", "+00:00"]);
   });
 
-  it("has no success/green tone for dispatch states (a simulated handoff is never 'published')", () => {
-    expect(Object.keys(TONE_CLASS).sort()).toEqual(["error", "info", "neutral", "warn"]);
-    for (const c of Object.values(TONE_CLASS)) expect(c).not.toMatch(/green|emerald|success/);
-    expect(toneClass("success")).toBe(TONE_CLASS.neutral);
+  it("has exactly one success tone, reserved for SIMULATED publications", () => {
+    expect(Object.keys(TONE_CLASS).sort()).toEqual(["error", "info", "neutral", "success", "warn"]);
+    for (const [tone, c] of Object.entries(TONE_CLASS)) if (tone !== "success") expect(c).not.toMatch(/green|emerald|teal/);
+    expect(toneClass("success")).toBe(TONE_CLASS.success);
+    expect(toneClass("bogus")).toBe(TONE_CLASS.neutral);
+  });
+
+  it("explains publish reasons and stages, and leaves unknown codes as the code itself", () => {
+    expect(reasonText("quota_exhausted")).toMatch(/quota/);
+    expect(stageText("sending")).toBe("publish request in flight");
+    expect(stageText("brand_new_stage")).toBe("brand_new_stage");
+    expect(stageText(null)).toBeNull();
   });
 
   it("shows instants in the chosen zone and explains reason codes", () => {

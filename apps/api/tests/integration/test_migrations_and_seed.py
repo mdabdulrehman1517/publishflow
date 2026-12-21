@@ -93,7 +93,7 @@ def test_blank_database_upgrade_matches_models_and_second_upgrade_preserves_rows
         pgtest.drop_database(name)
 
 
-HEAD = "0005"
+HEAD = "0006"
 EXPECTED_CHECKS = {
     "ck_instagram_connections_status_valid", "ck_instagram_connections_environment_valid",
     "ck_instagram_connections_seed_rows_are_synthetic", "ck_instagram_connections_identity_namespace",
@@ -409,7 +409,12 @@ def _tables_at(c) -> dict[str, list[str]]:
 def test_t5_18_real_prompt4_data_upgrades_0004_to_0005_unchanged(world, session_for, sim, monkeypatch):
     """Prompt 1-4 data made by the REAL flows (simulated connections, verified uploads, a 31-row monthly
     import with its receipt, approval, cancel, plain drafts), copied to an isolated database, taken back to
-    0004, fingerprinted, then upgraded to 0005, repeated, rolled back and upgraded again."""
+    0004, fingerprinted, then upgraded to 0005, repeated, rolled back and upgraded again.
+
+    T6-24 (same data, continued): a Phase 5 handoff record (prepared + handed off, with its SUCCEEDED
+    actions and executions) is added at 0005, fingerprinted, upgraded to 0006 (head) unchanged, the
+    head schema matches the models, nothing is authorized or publish-related, and 0006 can be rolled back
+    only while no publish state exists."""
     from flipos_instagram.db import get_engine
     from tests.support import schedflow as sf
 
@@ -458,7 +463,7 @@ def test_t5_18_real_prompt4_data_upgrades_0004_to_0005_unchanged(world, session_
         assert before["import_records"][0] == 31 and before["idempotency_receipts"][0] >= 3
         assert before["upload_assets"][0] == len(sf.MONTH_FILES) + 1 and before["instagram_connections"][0] >= 4
 
-        pgtest.upgrade(url)                                   # 0004 -> 0005
+        pgtest.upgrade(url, "0005")                           # 0004 -> 0005
         with eng.connect() as c:
             assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
             assert _fingerprint(c, tables) == before, "upgrade changed existing rows"
@@ -468,11 +473,10 @@ def test_t5_18_real_prompt4_data_upgrades_0004_to_0005_unchanged(world, session_
                       "dispatch_pauses", "dispatch_control_events", "dispatch_heartbeats"):
                 assert c.scalar(text(f"SELECT count(*) FROM {t}")) == 0, t
             triggers = {r[0] for r in c.execute(text("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal"))}
-            diff = compare_metadata(MigrationContext.configure(c, opts={"compare_type": True}), Base.metadata)
-        assert diff == [], f"models and migrations disagree after 0004 -> 0005: {diff}"
+        # (models now describe 0006: the model/migration comparison runs at head, below and in T1-11)
         assert {"trg_dispatch_executions_immutable", "trg_dispatch_deliveries_immutable",
                 "trg_dispatch_control_events_immutable"} <= triggers
-        pgtest.upgrade(url)                                   # repeat: no-op
+        pgtest.upgrade(url, "0005")                           # repeat: no-op
         with eng.connect() as c:
             assert _fingerprint(c, tables) == before
         # a handed-off post cannot be silently downgraded into a schema that has no such status
@@ -486,17 +490,73 @@ def test_t5_18_real_prompt4_data_upgrades_0004_to_0005_unchanged(world, session_
         pgtest.downgrade(url, "0004")
         with eng.connect() as c:
             assert _fingerprint(c, tables) == before
-        pgtest.upgrade(url)
+        pgtest.upgrade(url, "0005")
         with eng.connect() as c:
             assert _fingerprint(c, tables) == before
+        _t6_24_upgrade_0005_to_0006(eng, url)
     finally:
         eng.dispose()
         pgtest.drop_database(name)
 
 
+def _t6_24_upgrade_0005_to_0006(eng, url) -> None:
+    with eng.begin() as c:   # a Phase 5 handoff record, exactly as the Phase 5 dispatcher writes it
+        post = c.execute(text("SELECT id, client_id, current_revision_no, generation, scheduled_at, "
+                              "target_connection_generation FROM scheduled_posts WHERE status = 'PENDING' "
+                              "ORDER BY id LIMIT 1")).one()
+        c.execute(text("UPDATE scheduled_posts SET status = 'AWAITING_PUBLISHER', prepared_at = now(), "
+                       "handed_off_at = now() WHERE id = :p"), {"p": post.id})
+        for step in ("PREPARE", "HANDOFF"):
+            aid = c.execute(text(
+                "INSERT INTO dispatch_actions (client_id, post_id, revision_no, schedule_generation, "
+                "connection_generation, step, status, delivery_seq, fence, attempts, deliveries, due_at, eligible_at, "
+                "completed_at) VALUES (:c, :p, :r, :g, :cg, :s, 'SUCCEEDED', 1, 1, 1, 1, :due, :due, now()) "
+                "RETURNING id"), {"c": post.client_id, "p": post.id, "r": post.current_revision_no,
+                                  "g": post.generation, "cg": post.target_connection_generation or 0, "s": step,
+                                  "due": post.scheduled_at}).scalar_one()
+            c.execute(text("INSERT INTO dispatch_executions (client_id, post_id, revision_no, schedule_generation, "
+                           "step, action_id, fence, mode, details, observed_at) VALUES (:c, :p, :r, :g, :s, :a, 1, "
+                           "'simulated', '{}'::jsonb, now())"),
+                      {"c": post.client_id, "p": post.id, "r": post.current_revision_no, "g": post.generation,
+                       "s": step, "a": aid})
+    with eng.connect() as c:
+        tables = _tables_at(c)
+        before = _fingerprint(c, tables)
+    assert not any(t.startswith("publish_") and t != "publish_audit_logs" for t in tables)
+    pgtest.upgrade(url)                                       # 0005 -> 0006 (head)
+    with eng.connect() as c:
+        assert c.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+        assert _fingerprint(c, tables) == before, "0005 -> 0006 changed existing rows"
+        # nothing was authorized retroactively: the historical handoff stays a record, never sent
+        assert c.scalar(text("SELECT count(*) FROM scheduled_posts WHERE publish_mode IS NOT NULL OR "
+                             "publish_barrier_at IS NOT NULL OR publish_next_at IS NOT NULL")) == 0
+        assert c.scalar(text("SELECT count(*) FROM dispatch_actions WHERE work_key <> ''")) == 0
+        for t in ("publish_containers", "publish_intents", "publish_evidence", "publish_quota_observations",
+                  "publish_quota_reservations"):
+            assert c.scalar(text(f"SELECT count(*) FROM {t}")) == 0, t
+        triggers = {r[0] for r in c.execute(text("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal"))}
+        diff = compare_metadata(MigrationContext.configure(c, opts={"compare_type": True}), Base.metadata)
+    assert diff == [], f"models and migrations disagree after 0005 -> 0006: {diff}"
+    assert {"trg_scheduled_posts_publish_barrier", "trg_publish_intents_guard"} <= triggers, triggers
+    pgtest.upgrade(url)                                       # repeat: no-op
+    with eng.connect() as c:
+        assert _fingerprint(c, tables) == before
+    pgtest.downgrade(url, "0005")                             # no publish state: reversible
+    with eng.connect() as c:
+        assert _fingerprint(c, tables) == before
+    pgtest.upgrade(url)
+    with eng.begin() as c:   # any publish state makes the rollback refuse (it would drop evidence)
+        c.execute(text("INSERT INTO publish_quota_observations (provider_environment, provider_account_id, outcome, "
+                       "observed_at) VALUES ('simulated', 'sim:1', 'quota_unavailable', now())"))
+    with pytest.raises(Exception, match=r"refus|publish"):
+        pgtest.downgrade(url, "0005")
+    with eng.connect() as c:
+        assert _fingerprint(c, tables) == before
+
+
 # Convention for later phases: add a test here that upgrades a scratch DB to the PREVIOUS head,
 # inserts representative seeded rows, then upgrades to the new head and asserts the rows survive.
-# 0001 -> 0002, 0002 -> 0003, 0003 -> 0004 and 0004 -> 0005 are covered above.
+# 0001 -> 0002, 0002 -> 0003, 0003 -> 0004, 0004 -> 0005 and 0005 -> 0006 (T6-24) are covered above.
 def test_previous_revision_upgrade_hook_is_ready():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
@@ -504,3 +564,11 @@ def test_previous_revision_upgrade_hook_is_ready():
     cfg.set_main_option("script_location", str(get_settings().migrations_dir))
     heads = ScriptDirectory.from_config(cfg).get_heads()
     assert heads == [HEAD], "new revision added: add a seeded prior-revision upgrade test for it"
+
+
+def test_dispatch_processes_expect_the_current_migration_head():
+    """Found by the Prompt 6 live run: the dispatch loops idled ('schema_not_at_head') against 0006 because
+    their expected head was still 0005. The constant must follow the migration head."""
+    from flipos_instagram.dispatch import health
+
+    assert health.EXPECTED_HEAD == HEAD

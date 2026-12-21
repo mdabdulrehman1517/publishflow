@@ -65,6 +65,11 @@ class Claim:
     step: str
     fence: int
     fmt: str | None
+    work_key: str = ""
+
+
+LOCAL_STEPS = ("PREPARE", "HANDOFF")
+PROVIDER_STEPS = ("CREATE_CONTAINER", "POLL_CONTAINER", "PUBLISH", "RECONCILE")
 
 
 def worker_id() -> str:
@@ -143,8 +148,7 @@ def _not_eligible(db: Session, action: DispatchAction, post: ScheduledPost, reas
             seconds=max(1.0, s.dispatch_sweep_interval))
         when = now + wait
         if reason == "not_due":  # never earlier than the gate itself (database time decides)
-            gate = core.prepare_at(post) if action.step == "PREPARE" else post.scheduled_at
-            when = max(when, gate)
+            when = max(when, core.gate_at(post, action.step))
         db.execute(update(DispatchAction).where(DispatchAction.id == action.id).values(
             status="RETRY_WAIT", next_attempt_at=when, last_error_code=reason[:48], lease_owner=None,
             lease_expires_at=None, updated_at=func.now()))
@@ -161,6 +165,11 @@ def _not_eligible(db: Session, action: DispatchAction, post: ScheduledPost, reas
     if post.status == "PREPARING":
         core.move(db, post, "prepare_needs_review", event="dispatch.needs_review", dispatch_reason=reason[:48],
                   next_action=None, next_action_at=None, details={"reason": reason})
+    elif action.step in PROVIDER_STEPS and post.status in ("PREPARED", "AWAITING_PUBLISHER"):
+        if core.move(db, post, "provider_needs_review", event="dispatch.needs_review", dispatch_reason=reason[:48],
+                     publish_reason=reason[:48], publish_next_at=None, next_action=None, next_action_at=None,
+                     details={"reason": reason, "step": action.step}):
+            core.supersede_open_actions(db, post.id, post.client_id, reason)
     else:
         db.execute(update(ScheduledPost).where(ScheduledPost.id == post.id).values(dispatch_reason=reason[:48]))
     return f"review:{reason}"
@@ -188,8 +197,20 @@ def claim(db: Session, payload: dict, worker: str) -> Claim | None:
         db.commit()
         return None
     now = clock.db_time(db)
-    if post.status in core.QUARANTINED:
+    if action.step not in LOCAL_STEPS + PROVIDER_STEPS:
+        # Fail closed: an unknown step is never treated as anything else (no handoff, no effect).
+        if action.status in ("QUEUED", "CLAIMED", "RETRY_WAIT"):
+            _close(db, action, "FAILED", "unsupported_step")
+        _record(db, payload, "unsupported_step", worker, action)
+        db.commit()
+        return None
+    reconcile = action.step == "RECONCILE"
+    if post.status in core.QUARANTINED and not reconcile:
         outcome = "quarantined"            # read-only: recorded, nothing changed
+    elif reconcile and post.status not in ("UNKNOWN_PUBLISH", "PUBLISHED_ID_PENDING") and action.status in (
+            "QUEUED", "CLAIMED", "RETRY_WAIT"):
+        _close(db, action, "SUPERSEDED", "not_held")
+        outcome = "stale:not_held"
     elif action.status == "SUCCEEDED":
         outcome = "already_completed"
     elif action.status in ("SUPERSEDED", "FAILED", "EXHAUSTED"):
@@ -208,7 +229,18 @@ def claim(db: Session, payload: dict, worker: str) -> Claim | None:
         return None
     reason = core.pause_reason(db, post)
     now = clock.db_time(db)  # after every lock
-    got = core.check(db, post, conn, core.task_of(action), step=action.step, phase="claim", now=now)
+    s = get_settings()
+    problem = s.publish_config_problem() if action.step in PROVIDER_STEPS else None
+    if problem or (reconcile and reason):
+        # Provider work while simulated publishing is off (or paused, for reads): wait, spend nothing.
+        db.execute(update(DispatchAction).where(DispatchAction.id == action.id).values(
+            status="RETRY_WAIT", next_attempt_at=now + timedelta(seconds=max(5, s.publish_quota_defer_seconds)),
+            last_error_code=(problem or reason)[:48], lease_owner=None, lease_expires_at=None, updated_at=func.now()))
+        _record(db, payload, f"wait:{problem or reason}", worker, action)
+        db.commit()
+        return None
+    got = (eligibility.Eligibility(True) if reconcile else
+           core.check(db, post, conn, core.task_of(action), step=action.step, phase="claim", now=now))
     if reason and got.eligible:
         got = eligibility.Eligibility(False, reason)
     if not got.eligible:
@@ -216,10 +248,15 @@ def claim(db: Session, payload: dict, worker: str) -> Claim | None:
         _record(db, payload, outcome, worker, action)
         db.commit()
         return None
-    s = get_settings()
     if action.attempts >= s.dispatch_max_attempts:
         _close(db, action, "EXHAUSTED", "attempts_exhausted")
-        if post.status in ("QUEUED", "PREPARING"):
+        if action.step in PROVIDER_STEPS and post.status in ("PREPARED", "AWAITING_PUBLISHER"):
+            if core.move(db, post, "provider_needs_review", event="dispatch.needs_review",
+                         dispatch_reason="attempts_exhausted", publish_reason="attempts_exhausted",
+                         publish_next_at=None, next_action=None, next_action_at=None,
+                         details={"attempts": action.attempts, "step": action.step}):
+                core.supersede_open_actions(db, post.id, post.client_id, "attempts_exhausted")
+        elif post.status in ("QUEUED", "PREPARING"):
             core.move(db, post, "prepare_needs_review" if post.status == "PREPARING" else "delivery_needs_review",
                       event="dispatch.needs_review", dispatch_reason="attempts_exhausted", next_action=None,
                       next_action_at=None, details={"attempts": action.attempts})
@@ -237,7 +274,7 @@ def claim(db: Session, payload: dict, worker: str) -> Claim | None:
     _record(db, payload, "claimed", worker, action)
     db.commit()
     return Claim(action.id, action.client_id, action.post_id, action.revision_no, action.schedule_generation,
-                 action.step, fence, post.format)
+                 action.step, fence, post.format, action.work_key or "")
 
 
 def heartbeat(db_factory, c: Claim, worker: str) -> bool:
@@ -324,13 +361,15 @@ def complete(db_factory, c: Claim, worker: str, details: dict) -> str:
         if ins is None:
             db.commit()
             return "duplicate_effect_prevented"
+        from . import publisher
         if c.step == "PREPARE":
             core.move(db, post, "prepared_locally", event="dispatch.prepared_simulated", prepared_at=now,
                       next_action="HANDOFF", next_action_at=post.scheduled_at, dispatch_reason=None,
+                      **publisher.authorize_on_prepared(post, now),
                       details={"simulated": True, "asset_count": details.get("asset_count")})
         else:
             core.move(db, post, "handoff", event="dispatch.handed_off_simulated", handed_off_at=now,
-                      next_action=None, next_action_at=None, dispatch_reason=None,
+                      next_action=None, next_action_at=None, dispatch_reason=None, **publisher.on_handoff(post, now),
                       details={"simulated": True, "published": False})
         db.commit()
         return "completed"
@@ -343,9 +382,9 @@ def fail(db_factory, c: Claim, code: str, *, permanent: bool) -> str:
         if not isinstance(action, DispatchAction) or action.status != "CLAIMED" or action.fence != c.fence:
             db.rollback()
             return "fenced_out"
-        if post.status in core.QUARANTINED:
+        if post.status in core.QUARANTINED and c.step != "RECONCILE":
             db.rollback()
-            return "quarantined"
+            return "quarantined"     # never re-driven; the watchdog decides what an expired send claim means
         now = clock.db_time(db)
         if permanent or action.attempts >= s.dispatch_max_attempts:
             final = "FAILED" if permanent else "EXHAUSTED"
@@ -353,6 +392,11 @@ def fail(db_factory, c: Claim, code: str, *, permanent: bool) -> str:
             if post.status == "PREPARING":
                 core.move(db, post, "prepare_needs_review", event="dispatch.needs_review", dispatch_reason=code[:48],
                           next_action=None, next_action_at=None, details={"code": code, "attempts": action.attempts})
+            elif c.step in PROVIDER_STEPS and post.status in ("PREPARED", "AWAITING_PUBLISHER") and core.move(
+                    db, post, "provider_needs_review", event="dispatch.needs_review", dispatch_reason=code[:48],
+                    publish_reason=code[:48], publish_next_at=None, next_action=None, next_action_at=None,
+                    details={"code": code, "attempts": action.attempts, "step": c.step}):
+                core.supersede_open_actions(db, post.id, post.client_id, code)
             db.commit()
             return f"{final.lower()}:{code}"
         when = now + core.backoff(action.attempts)
@@ -363,6 +407,9 @@ def fail(db_factory, c: Claim, code: str, *, permanent: bool) -> str:
             core.move(db, post, "prepare_retry", event="dispatch.retry_scheduled", resume_step="PREPARE",
                       next_action="PREPARE", next_action_at=when, dispatch_reason=code[:48],
                       details={"code": code, "attempts": action.attempts})
+        elif c.step in PROVIDER_STEPS:
+            db.execute(update(ScheduledPost).where(ScheduledPost.id == post.id)
+                       .values(publish_reason=code[:48], updated_at=func.now()))
         db.commit()
         return f"retry:{code}"
 
@@ -381,6 +428,13 @@ def handle(db_factory, payload: dict, worker: str | None = None) -> str:
     if c is None:
         return "ignored"
     faults.hit("worker.after_claim", post_id=c.post_id, step=c.step, action_id=c.action_id)
+    if c.step in PROVIDER_STEPS:
+        from . import publisher
+        out = publisher.run(db_factory, c, worker)
+        log.info("dispatch action=%s step=%s fence=%s outcome=%s", c.action_id, c.step, c.fence, out)
+        return out
+    if c.step not in LOCAL_STEPS:   # unreachable (claim refuses it); fail closed, never a handoff
+        return fail(db_factory, c, "unsupported_step", permanent=True)
     try:
         details = prepare(db_factory, c, worker) if c.step == "PREPARE" else {"simulated": True}
     except (Recoverable, faults.InjectedRecoverable) as e:

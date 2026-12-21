@@ -51,6 +51,8 @@ def _lock_post(db: Session, ctx: ClientContext, post_id: uuid.UUID) -> tuple[Sch
     ).scalar_one_or_none()
     if row is None:
         raise not_found("Draft")
+    from ..services.drafts import refuse_if_publish_barrier
+    refuse_if_publish_barrier(row)   # Prompt 6: schedule, reschedule and approve all pass through here
     rev = db.execute(select(PostRevision).where(
         PostRevision.post_id == row.id, PostRevision.client_id == ctx.client.id,
         PostRevision.revision_no == row.current_revision_no)).scalar_one()

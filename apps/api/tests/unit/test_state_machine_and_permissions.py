@@ -2,6 +2,7 @@ import itertools
 
 from flipos_instagram.domain.permissions import ALL_ACTIONS, ROLE_ACTIONS, Role, role_allows
 from flipos_instagram.domain.states import (
+    POST_INTENT_STATUSES,
     RESUME_STEPS,
     TERMINAL_STATUSES,
     TRANSITIONS,
@@ -25,16 +26,20 @@ def test_every_status_is_in_the_table_and_terminals_have_no_exits():
 
 
 def test_happy_path_and_direct_draft_to_pending():
-    path = [S.DRAFT, S.AWAITING_APPROVAL, S.PENDING, S.QUEUED, S.PREPARING, S.READY, S.PUBLISHING, S.PUBLISHED]
+    # Prompt 6: the publish path runs through the local preparation and the due handoff, then the intent.
+    path = [S.DRAFT, S.AWAITING_APPROVAL, S.PENDING, S.QUEUED, S.PREPARING, S.PREPARED, S.AWAITING_PUBLISHER,
+            S.PUBLISHING, S.PUBLISHED]
     for a, b in itertools.pairwise(path):
         assert any(t.target == b for t in transitions_from(a)), (a, b)
     assert find_transition(S.DRAFT, "schedule").target == S.PENDING
 
 
 def test_unknown_publish_can_only_reconcile_never_dispatch():
+    # Prompt 6 (T6-29): only SYSTEM evidence transitions leave UNKNOWN_PUBLISH, and only to an
+    # evidence-backed published state. No user/client assertion route exists any more.
     exits = {t.target for t in transitions_from(S.UNKNOWN_PUBLISH)}
-    assert exits == {S.PUBLISHED, S.NEEDS_REVIEW, S.FAILED}
-    assert all(t.action.startswith("reconcile_") for t in transitions_from(S.UNKNOWN_PUBLISH))
+    assert exits == {S.PUBLISHED, S.PUBLISHED_ID_PENDING}
+    assert all(t.action.startswith("reconcile_") and t.actor == "system" for t in transitions_from(S.UNKNOWN_PUBLISH))
     for bad in (S.PENDING, S.QUEUED, S.PREPARING, S.READY, S.PUBLISHING, S.RETRY_WAIT, S.DRAFT):
         assert bad not in exits
     # and no step name lets RETRY_WAIT resume into a blind re-publish after UNKNOWN
@@ -43,6 +48,15 @@ def test_unknown_publish_can_only_reconcile_never_dispatch():
 
 def test_nothing_transitions_into_unknown_except_publishing():
     assert {t.source for t in TRANSITIONS if t.target == S.UNKNOWN_PUBLISH} == {S.PUBLISHING}
+
+
+def test_post_intent_statuses_never_lead_back_and_users_cannot_move_them():
+    for t in TRANSITIONS:
+        if t.source in POST_INTENT_STATUSES:
+            assert t.target in POST_INTENT_STATUSES, t
+            assert t.actor == "system", t
+    assert not any(t.actor == "user" and t.action.startswith("reconcile") for t in TRANSITIONS)
+    assert {t.source for t in TRANSITIONS if t.target == S.PUBLISHING} == {S.AWAITING_PUBLISHER}
 
 
 def test_system_transitions_have_no_permission_and_user_ones_do():

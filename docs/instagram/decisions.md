@@ -317,3 +317,25 @@ Operator runbook: [dispatch.md](dispatch.md). Nothing in this phase publishes. T
 | UI | `/schedule` shows planned vs observed times, reason, last error, backlog, pauses and heartbeats; no success colour exists; the final label says "simulation, not published" | "Never show green Published for a simulated handoff" |
 | Migration | `0005_dispatch` is additive (columns plus 7 tables, status CHECKs); downgrade refuses, changing nothing, while a post is in a state 0004 cannot hold | the Prompt 4 data must survive unchanged (T5-18) |
 | Failure tests | in-process tests with a frozen DB clock, plus live tests on a private `redis-server` and real Celery processes (SIGKILL, Redis stop); destructive demos run in the isolated `flipos-e2e-dispatch` project | never flush a shared Redis or touch the dev volumes |
+
+## Prompt 6 decisions (2026-12-20)
+
+Operator runbook: [publishing.md](publishing.md). Everything here targets the LOCAL simulator. The
+real-shaped adapter is unverified and exists only under a mocked transport.
+
+| Topic | Decision | Why |
+|---|---|---|
+| Scheduler | no second scheduler: container creation, polling, publish and reconcile are `dispatch_actions` with an exact `work_key`, driven by the Prompt 5 sweep, outbox, lease and fence | one set of recovery rules; an old message is a no-op |
+| Final intent | a `COMMITTED` `publish_intents` row with a random permit is the only thing that grants a send; `SENDING` is reachable only from `COMMITTED`, once (DB trigger); the request is made after that commit; the `PUBLISH` action is never re-armed | one committed intent, one send; uncertainty cannot loop |
+| Uncertainty | any non-success answer to the one request, a dead sender after `SENDING`, or a lost response becomes `UNKNOWN_PUBLISH`; an intent that never reached `SENDING` becomes provably unsent (`WITHHELD`/`ABANDONED`) | the system must never guess in either direction |
+| Reconciliation | reads the exact container of the intent only; `PUBLISHED` with an id confirms, without an id gives `PUBLISHED_ID_PENDING`, everything else is inconclusive; clients cannot assert any outcome | evidence comes from the provider, not from a user |
+| Barrier | `scheduled_posts.publish_barrier_at` plus a trigger: after an intent no edit, reschedule, cancel, retry, reconnect or recovery can change the schedule identity or move the post out of the intent statuses; `PUBLISHED`/`PUBLISHED_ID_PENDING` cannot be entered without a barrier and authoritative evidence; a known media id never changes; intents and evidence are append-only | bypasses closed at the database, not only in handlers |
+| Removed paths | the user `reconcile_*` transitions, worker fall-through for unknown steps (now `unsupported_step`), and READY/PUBLISHING placeholder transitions | no client evidence; fail closed |
+| No idempotency | no idempotency header, no assumption that repeating a `creation_id` is safe, no write retries; a create with a lost answer becomes `CREATE_UNKNOWN` and a new build, the old container stays visible as an orphan | Meta documents no idempotency |
+| Quota | one observation per (environment, account); `HELD`/`UNCERTAIN` reservations counted under an advisory lock; stale, missing or changed-shape readings defer with a visible reason; uncertain reservations are never released blindly | no oversubscription, no guessed quota; external publishers remain a known gap |
+| Media delivery | a fresh internal-origin signed URL per create; the simulator fetches over HTTP, streams, hashes and is bounded; exact origin, no redirects; the application checks the same URL (digest, size, content type) before the create | the bytes the provider sees are the bytes that were verified |
+| Provider client | typed operations (create, status, publish, quota), allow-listed origin, no redirects, bounded deadlines; `provisional_live_client` accepts only `httpx.MockTransport` and `get_client()` can only return the simulator client | no socket-capable live client can be built, under any flag combination |
+| Flags | `PUBLISH_SIMULATION_ENABLED=false` by default; refused in production; historical `AWAITING_PUBLISHER` rows are never sent; the fault/ledger routes need `SIM_ADMIN_CONTROLS=true` (default false, enabled only by the isolated overlay and tests) | the old flow is unchanged when off |
+| Labels | the only `success` tone is a simulated publication, always beside "simulation · no real Instagram post"; `PUBLISHED_ID_PENDING` says the id is unavailable and shows none | never look like a real post |
+| Migration | `0006_publishing` is forward and additive: new nullable post columns, 6 tables, triggers, wider `step` and a `work_key` in the work identity; downgrade refuses while any publish state exists | Prompt 5 history must survive unchanged (T6-24) |
+| Dispatch head | `dispatch/health.py::EXPECTED_HEAD` is pinned to the migration head by a test | the first live run found the loops idling on a stale `0005` |

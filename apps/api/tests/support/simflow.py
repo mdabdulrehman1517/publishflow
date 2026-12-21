@@ -53,6 +53,7 @@ class Harness:
 def make_harness(monkeypatch) -> Harness:
     s = get_settings()
     monkeypatch.setattr(s, "instagram_provider_mode", "simulated")
+    monkeypatch.setenv("SIM_ADMIN_CONTROLS", "true")     # ledger/fault routes: test simulator only
     state = SimState()
     http = TestClient(create_app(state), base_url="http://meta-sim:8020")
     adapter = SimulatedFacebookLoginAdapter(http=http, public_url=SIM_PUBLIC, client_id=s.sim_client_id,

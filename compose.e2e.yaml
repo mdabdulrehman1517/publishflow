@@ -7,7 +7,15 @@ services:
     ports: !reset []
   web:
     ports: !reset []
-  meta-sim:   # only with --profile sim (scripts/e2e-schedule.sh)
+  meta-sim:   # only with --profile sim (scripts/e2e-schedule.sh, e2e-publish.sh)
     ports: !reset []
+    environment:
+      SIM_ADMIN_CONTROLS: "true"   # Prompt 6: ledger + fault controls, isolated test projects only
   # Prompt 5 (only with --profile dispatch, scripts/e2e-dispatch.sh): own Redis, no host ports anywhere.
   # The dispatch services publish no ports in compose.yaml, so nothing to reset for them.
+  # Prompt 6 (scripts/e2e-publish.sh, isolated project only): fault hooks on for the worker so a kill can
+  # land in an exact window. Refused in production; the dev stack keeps DISPATCH_FAULT_INJECTION=false.
+  dispatch-worker:
+    environment:
+      DISPATCH_FAULT_INJECTION: "true"
+      DISPATCH_FAULT_FILE: /tmp/flipos-faults.json

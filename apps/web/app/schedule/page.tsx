@@ -17,6 +17,7 @@ type ListOut = {
   display_timezone: string; limit: number; offset: number; total: number;
 };
 const STATUSES = ["", "AWAITING_APPROVAL", "PENDING", "QUEUED", "PREPARING", "PREPARED", "AWAITING_PUBLISHER",
+  "PUBLISHING", "UNKNOWN_PUBLISH", "PUBLISHED_ID_PENDING", "PUBLISHED",
   "RETRY_WAIT", "BLOCKED_AUTH", "NEEDS_REVIEW", "MISSED", "CANCELLED"];
 
 function OperatorPanel({ clientId, refresh }: { clientId: string; refresh: number }) {
@@ -168,7 +169,8 @@ function ScheduleList() {
                 {d.external_id && <span className="font-mono text-xs text-stone-500">{d.external_id}</span>}
                 {d.schedule && <span className="w-full text-xs text-stone-500">{describeWhen(d.schedule)}</span>}
                 {d.dispatch && d.status !== "DRAFT" && (
-                  <div className="w-full"><DispatchState view={d.dispatch} timeZone={tz} compact={d.status === "CANCELLED"} /></div>
+                  <div className="w-full"><DispatchState view={d.dispatch} timeZone={tz} compact={d.status === "CANCELLED"}
+                      reconcile={{ clientId: client.client_id, draftId: d.id, version: d.version, onDone: () => void load() }} /></div>
                 )}
                 {canApprove && d.status === "AWAITING_APPROVAL" && (
                   <button onClick={() => void approve(d)} className="rounded bg-green-800 px-2 py-0.5 text-xs text-white">

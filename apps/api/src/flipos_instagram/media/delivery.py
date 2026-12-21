@@ -79,6 +79,12 @@ FAILURES = {
     "delivery_range_unsupported": ("The media URL does not support byte ranges.",
                                    "Serve the media from storage that honours Range requests."),
     "delivery_unreachable": ("The media URL could not be reached.", "Retry preparation later."),
+    # Prompt 6 (streamed verification at the provider-fetch step)
+    "delivery_oversized": ("The media URL returned more bytes than the verified asset.", "Do not publish."),
+    "delivery_truncated": ("The media URL returned fewer bytes than the verified asset.", "Retry preparation later."),
+    "delivery_origin_unapproved": ("The delivery URL does not use the approved internal origin.",
+                                   "Check MEDIA_INTERNAL_BASE_URL."),
+    "delivery_too_slow": ("The media transfer exceeded its time limit.", "Retry preparation later."),
 }
 
 
@@ -98,6 +104,98 @@ def issue(db: Session, storage: st.Storage, *, client_id: uuid.UUID, asset_id: u
     url = storage.presign_get(asset_id=a.id, key=a.storage_key, content_type=a.content_type, expires_at=exp)
     return DeliveryGrant(asset_id=a.id, url=url, method="GET", issued_at=now, expires_at=exp,
                          content_type=a.content_type, byte_size=a.byte_size, sha256=a.sha256)
+
+
+def issue_internal(db: Session, storage: st.Storage, *, client_id: uuid.UUID, asset_id: uuid.UUID,
+                   ttl_seconds: int | None = None) -> DeliveryGrant:
+    """Prompt 6: a FRESH grant for the exact verified asset, addressed to the trusted Compose-internal API
+    origin (``MEDIA_INTERNAL_BASE_URL``), generated at the provider-fetch step. Never a browser preview
+    link, an upload capability or a stored URL."""
+    origin = get_settings().media_internal_base_url.strip().rstrip("/")
+    if not origin:
+        raise _fail("delivery_origin_unapproved")
+    a = db.execute(select(UploadAsset).where(UploadAsset.id == asset_id, UploadAsset.client_id == client_id)
+                   ).scalar_one_or_none()
+    if a is None or a.status != "READY":
+        raise _fail("asset_unavailable")
+    now = clock.now()
+    exp = now + timedelta(seconds=ttl_seconds or get_settings().media_delivery_ttl_seconds)
+    url = storage.presign_get(asset_id=a.id, key=a.storage_key, content_type=a.content_type, expires_at=exp,
+                              base_url=origin)
+    return DeliveryGrant(asset_id=a.id, url=url, method="GET", issued_at=now, expires_at=exp,
+                         content_type=a.content_type, byte_size=a.byte_size, sha256=a.sha256)
+
+
+def same_origin(url: str, origin: str) -> bool:
+    """Exact scheme + host + port match (default ports made explicit). No rewriting, no prefixes."""
+    def key(u: str):
+        p = urlsplit(u)
+        port = p.port or {"http": 80, "https": 443}.get(p.scheme)
+        return (p.scheme, (p.hostname or "").lower(), port)
+    try:
+        return key(url) == key(origin)
+    except ValueError:
+        return False
+
+
+def verify_stream(grant: DeliveryGrant, http, *, origin: str, deadline_s: float = 60.0,
+                  chunk: int = 256 * 1024) -> dict:
+    """Stream the grant's URL ONCE and hash what actually arrives (bounded by the verified size + 1 byte
+    and by ``deadline_s``), then probe one byte range. Never buffers the whole object. ``http`` is an
+    ``httpx.Client`` with redirects disabled. Returns safe facts (bytes, digest match)."""
+    import time as _time
+
+    import httpx
+
+    if clock.now() >= grant.expires_at:
+        raise _fail("delivery_expired")
+    if not same_origin(grant.url, origin):
+        raise _fail("delivery_origin_unapproved")
+    started = _time.monotonic()
+    digest, total, head = hashlib.sha256(), 0, b""
+    try:
+        with http.stream("GET", grant.url, follow_redirects=False) as r:
+            if 300 <= r.status_code < 400:
+                raise _fail("delivery_redirect_unapproved")
+            if r.status_code in (401, 403):
+                raise _fail("delivery_expired" if "expired" in (r.headers.get("x-flipos-reason") or "")
+                            else "delivery_access_denied")
+            if r.status_code == 404:
+                raise _fail("delivery_not_found")
+            if r.status_code != 200:
+                raise _fail("delivery_unreachable")
+            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if ctype.startswith("text/html"):
+                raise _fail("delivery_html_response")
+            if ctype != grant.content_type:
+                raise _fail("delivery_wrong_type")
+            for part in r.iter_bytes(chunk):
+                if not head and part[:15].lstrip().lower().startswith((b"<!doctype", b"<html")):
+                    raise _fail("delivery_html_response")
+                if len(head) < RANGE_PROBE_BYTES:
+                    head += part[: RANGE_PROBE_BYTES - len(head)]
+                total += len(part)
+                if total > grant.byte_size:
+                    raise _fail("delivery_oversized")
+                digest.update(part)
+                if _time.monotonic() - started > deadline_s:
+                    raise _fail("delivery_too_slow")
+    except DeliveryError:
+        raise
+    except (httpx.HTTPError, OSError):
+        raise _fail("delivery_unreachable") from None
+    if total < grant.byte_size:
+        raise _fail("delivery_truncated")
+    if digest.hexdigest() != grant.sha256:
+        raise _fail("delivery_bytes_mismatch")
+    end = min(grant.byte_size, RANGE_PROBE_BYTES) - 1
+    try:
+        part = http.get(grant.url, headers={"Range": f"bytes=0-{end}"}, follow_redirects=False)
+    except (httpx.HTTPError, OSError):
+        raise _fail("delivery_unreachable") from None
+    if part.status_code != 206 or part.content != head[: end + 1]:
+        raise _fail("delivery_range_unsupported")
+    return {"bytes": total, "sha256_match": True, "range_ok": True}
 
 
 def check(grant: DeliveryGrant, fetch: Fetcher, *, approved_hosts: Iterable[str]) -> None:

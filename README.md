@@ -163,6 +163,21 @@ docker compose exec api flipos dispatch-pause --global --reason "maintenance"   
 `/schedule` shows planned and observed times, pauses and component heartbeats. Admins can pause a client
 there. The runbook is [docs/instagram/dispatch.md](docs/instagram/dispatch.md).
 
+## Simulated publishing (off by default; local simulator only)
+
+With `PUBLISH_SIMULATION_ENABLED=true` (plus `INSTAGRAM_PROVIDER_MODE=simulated` and `DISPATCH_ENABLED=true`)
+the dispatcher goes one step past `AWAITING_PUBLISHER`: it creates containers, polls them and sends ONE
+final publish request to the **local simulator**, then reconciles an unknown outcome by reads only. Nothing
+reaches Meta, Instagram or R2; live publishing stays refused at startup, and every state is labelled
+"simulation". The simulator keeps its own durable request ledger, so a claim like "one publish request,
+one committed effect" is checked against the simulator, not the app database. There is no exactly-once
+guarantee and no force-publish; see [docs/instagram/publishing.md](docs/instagram/publishing.md).
+
+```bash
+scripts/e2e-publish.sh        # isolated project: IMAGE, REELS, STORIES, CAROUSEL; commit-then-drop,
+                              # worker SIGKILL, Redis restart; checks the simulator's counts; tears down
+```
+
 ## Verify
 
 ```bash
@@ -254,3 +269,6 @@ Back up before risky work (database first, then media; details in
   refused at startup.
 - `DISPATCH_ENABLED` is `false` by default. Dispatch services without a valid broker URL, or with the
   flag off, stay idle and report why. The broker URL is never printed or logged.
+- `PUBLISH_SIMULATION_ENABLED` is `false` by default and is refused in production. It only ever talks to
+  the local simulator; the simulator's fault and ledger routes need `SIM_ADMIN_CONTROLS=true` (default
+  `false`).

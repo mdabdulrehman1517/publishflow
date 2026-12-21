@@ -30,7 +30,7 @@ from ..models import (
 from ..settings import get_settings
 from . import clock
 
-EXPECTED_HEAD = "0005"
+EXPECTED_HEAD = "0006"
 COMPONENTS = ("sweep", "relay", "watchdog", "worker")
 
 

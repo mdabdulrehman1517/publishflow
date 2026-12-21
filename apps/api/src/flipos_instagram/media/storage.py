@@ -104,7 +104,8 @@ class Storage(Protocol):
 
     def presign_put(self, *, upload_id: uuid.UUID, key: str, content_type: str, content_length: int,
                     expires_at: datetime) -> PresignedPut: ...
-    def presign_get(self, *, asset_id: uuid.UUID, key: str, content_type: str, expires_at: datetime) -> str: ...
+    def presign_get(self, *, asset_id: uuid.UUID, key: str, content_type: str, expires_at: datetime,
+                    base_url: str | None = None) -> str: ...
     def stat(self, key: str) -> int | None: ...
     def copy_bounded(self, src: str, dst: str, max_bytes: int) -> int: ...
     def materialize(self, key: str, max_bytes: int) -> contextlib.AbstractContextManager[Path]: ...
@@ -152,10 +153,14 @@ class LocalStorage:
                                    UPLOAD_SIGNATURE_HEADER: sig},
             expires_at=expires_at, max_bytes=content_length)
 
-    def presign_get(self, *, asset_id, key, content_type, expires_at) -> str:
+    def presign_get(self, *, asset_id, key, content_type, expires_at, base_url: str | None = None) -> str:
+        """``base_url`` (Prompt 6): the trusted Compose-internal API origin for a simulator fetch. The
+        capability itself is identical; only the origin it is addressed to differs. Browser links keep
+        the public origin."""
         exp = int(expires_at.timestamp())
         sig = signing.sign("GET", asset_id, key, exp, content_type)
-        return f"{self.public_base_url}/api/media/delivery/{asset_id}?{urlencode({'exp': exp, 'sig': sig})}"
+        base = (base_url or self.public_base_url).rstrip("/")
+        return f"{base}/api/media/delivery/{asset_id}?{urlencode({'exp': exp, 'sig': sig})}"
 
     def stat(self, key: str) -> int | None:
         try:
@@ -315,7 +320,9 @@ class R2Storage:
         return PresignedPut(url=url, method="PUT", headers={"Content-Type": content_type},
                             expires_at=expires_at, max_bytes=content_length)
 
-    def presign_get(self, *, asset_id, key, content_type, expires_at) -> str:
+    def presign_get(self, *, asset_id, key, content_type, expires_at, base_url: str | None = None) -> str:
+        if base_url is not None:
+            raise StorageMisconfigured("R2 delivery has no internal origin (unverified in this phase)")
         return self.client.generate_presigned_url(
             "get_object", HttpMethod="GET", ExpiresIn=self._ttl(expires_at),
             Params={"Bucket": self.bucket, "Key": check_key(key), "ResponseContentType": content_type})

@@ -6,7 +6,8 @@ eligibility, and in ONE transaction writes the action, its outbox row and the po
 talks to Redis. Parallel or duplicated sweeps are safe: a row locked by one is skipped by the other, and
 the logical action is unique per (post, revision, schedule generation, step).
 
-Passes, in order: missed (deadline) -> preparation -> handoff -> retry re-arm.
+Passes, in order: missed (deadline) -> preparation -> handoff -> retry re-arm -> publish planning (Prompt 6,
+simulated publishing only; see dispatch/publisher.py).
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ class SweepResult:
     paused: int = 0
     waiting: int = 0
     stale: int = 0
+    publish_planned: int = 0
     reasons: dict = field(default_factory=dict)
 
     def note(self, reason: str) -> None:
@@ -83,20 +85,26 @@ def _block_or_review(db: Session, post: ScheduledPost, reason: str, res: SweepRe
 
 def missed_pass(db: Session, res: SweepResult) -> None:
     """Unsent work whose deadline has passed becomes MISSED (never released late). Quarantined
-    statuses (PUBLISHING, UNKNOWN_PUBLISH) are not in UNSENT_STATUSES and are never touched here."""
+    statuses (PUBLISHING, UNKNOWN_PUBLISH, PUBLISHED_ID_PENDING) are not in UNSENT_STATUSES and are never
+    touched here. AWAITING_PUBLISHER counts only for posts authorized for simulated publishing: a Phase 5
+    handoff record (publish_mode NULL) stays exactly as it was."""
     s = get_settings()
     now = clock.db_time(db)
     cutoff = now - timedelta(seconds=s.dispatch_late_grace_seconds)
     ids = _fair_ids(db, [ScheduledPost.status.in_([x.value for x in UNSENT_STATUSES]),
+                         (ScheduledPost.status != "AWAITING_PUBLISHER") | ScheduledPost.publish_mode.is_not(None),
                          ScheduledPost.scheduled_at < cutoff],
                     ScheduledPost.scheduled_at, batch=s.dispatch_sweep_batch, per_client=s.dispatch_sweep_batch)
     for post in _lock_batch(db, ids):
         now = clock.db_time(db)  # re-read after the locks
         if post.status not in {x.value for x in UNSENT_STATUSES} or not now > core.deadline(post):
             continue
+        if post.status == "AWAITING_PUBLISHER" and post.publish_mode is None:
+            continue
         late = round((now - post.scheduled_at).total_seconds(), 3)
         if core.move(db, post, "miss", event="dispatch.missed", dispatch_reason="missed_deadline", missed_at=now,
                      next_action=None, next_action_at=None, lease_owner=None, lease_expires_at=None,
+                     **({"publish_next_at": None, "publish_stage": "missed"} if post.publish_mode else {}),
                      details={"late_seconds": late, "grace_seconds": s.dispatch_late_grace_seconds}):
             core.supersede_open_actions(db, post.id, post.client_id, "missed_deadline")
             res.missed += 1
@@ -200,8 +208,8 @@ def retry_pass(db: Session, res: SweepResult) -> None:
         post, a = core.lock_post_then_action(db, aid)
         if post is None or a is None or a.status != "RETRY_WAIT" or a.next_attempt_at > clock.db_time(db):
             continue
-        if post.status in core.QUARANTINED:
-            continue  # read-only: never re-armed
+        if post.status in core.QUARANTINED and a.step != "RECONCILE":
+            continue  # never re-armed (only read-only reconciliation reads may be)
         if post.generation != a.schedule_generation or post.current_revision_no != a.revision_no:
             core.supersede_open_actions(db, post.id, post.client_id, "stale_generation",
                                         keep_generation=post.generation)
@@ -230,7 +238,8 @@ def retry_pass(db: Session, res: SweepResult) -> None:
 def sweep_once(db_factory) -> SweepResult:
     """One bounded sweep. Each pass commits on its own; any failure rolls back only that pass."""
     res = SweepResult()
-    for p in (missed_pass, prepare_pass, handoff_pass, retry_pass):
+    from .publisher import publish_pass
+    for p in (missed_pass, prepare_pass, handoff_pass, retry_pass, publish_pass):
         with db_factory() as db:
             try:
                 p(db, res)

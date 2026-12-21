@@ -2,8 +2,11 @@
 
 The UI shows what this returns and nothing more: labels, tone, planned vs observed times, the reason
 something is held, the last SAFE error code, and which buttons are allowed. A simulated handoff is
-labelled "waiting for publisher (simulation)" with a neutral tone: there is no success tone at all,
-because nothing in this phase publishes.
+labelled "waiting for publisher (simulation)" with a neutral tone.
+
+Prompt 6: a post authorized for simulated publishing shows its publish stage, its containers, its one
+intent and the reconcile budget. The only success tone is for a SIMULATED publication, and its label says
+so in words ("Published in simulation: no real Instagram post"). Real publishing does not exist here.
 """
 
 from __future__ import annotations
@@ -15,13 +18,13 @@ from sqlalchemy.orm import Session
 
 from ..domain.permissions import role_allows
 from ..domain.states import EDITABLE_STATUSES, RESCHEDULABLE_STATUSES, PostStatus, find_transition
-from ..models import DispatchAction, ScheduledPost
-from ..schemas import DispatchViewOut
+from ..models import DispatchAction, PublishContainer, PublishIntent, ScheduledPost
+from ..schemas import DispatchViewOut, PublishContainerOut, PublishIntentOut
 from ..settings import get_settings
 from . import core
 
 _LABELS: dict[str, tuple[str, str]] = {
-    # status -> (label, tone)   tones: neutral | info | warn | error (never success)
+    # status -> (label, tone)   tones: neutral | info | warn | error | success (success ONLY for a simulated publication)
     "DRAFT": ("Not scheduled", "neutral"),
     "AWAITING_APPROVAL": ("Awaiting approval: nothing will be prepared until approved", "info"),
     "PENDING": ("Scheduled: waiting for the local preparation window", "info"),
@@ -34,8 +37,12 @@ _LABELS: dict[str, tuple[str, str]] = {
     "NEEDS_REVIEW": ("Needs operator review", "error"),
     "MISSED": ("Missed: not handed off within the grace period", "error"),
     "CANCELLED": ("Cancelled", "neutral"),
-    "PUBLISHING": ("Quarantined: reconciliation required (read-only)", "error"),
-    "UNKNOWN_PUBLISH": ("Quarantined: reconciliation required (read-only)", "error"),
+    "PUBLISHING": ("Quarantined: the final publish request is in flight (simulation). Nothing can be changed",
+                   "warn"),
+    "UNKNOWN_PUBLISH": ("Quarantined: publish outcome unknown (simulation). Held: read-only reconciliation only",
+                        "error"),
+    "PUBLISHED_ID_PENDING": ("Confirmed published in simulation · ID unavailable (no real Instagram post)",
+                             "success"),
     "READY": ("Ready (reserved for a real provider container; not used in this phase)", "warn"),
     "FAILED": ("Failed", "error"),
     "PUBLISHED": ("Published", "neutral"),
@@ -45,7 +52,33 @@ _PAUSE_LABEL = {"paused_global": "Paused: all dispatch is paused by an operator"
                 "paused_client": "Paused: dispatch is paused for this client",
                 "paused_account": "Paused: dispatch is paused for this Instagram account"}
 
-_PAUSABLE = {"PENDING", "QUEUED", "PREPARED", "RETRY_WAIT"}
+_PAUSABLE = {"PENDING", "QUEUED", "PREPARED", "RETRY_WAIT", "AWAITING_PUBLISHER"}
+
+_STAGE_LABEL = {
+    # (status, stage) -> label for posts authorized for SIMULATED publishing
+    ("PREPARED", "creating_containers"): "Prepared: creating containers in the simulator (not Instagram)",
+    ("PREPARED", "rebuilding_container"): "Prepared: rebuilding a container in the simulator (not Instagram)",
+    ("PREPARED", "processing"): "Prepared: the simulator is processing the media (not Instagram)",
+    ("PREPARED", "ready_waiting_for_due"): "Ready in the simulator: waiting for the due time",
+    ("AWAITING_PUBLISHER", "quota_deferred"): "Due: waiting for publishing quota (simulation)",
+}
+
+
+def _publish_label(post: ScheduledPost) -> tuple[str, str] | None:
+    if post.publish_mode != "simulated":
+        return None
+    if post.status == "PUBLISHED":
+        return "Published in simulation: no real Instagram post", "success"
+    if post.status == "AWAITING_PUBLISHER":
+        return _STAGE_LABEL.get((post.status, post.publish_stage or ""),
+                                ("Due: publishing to the simulator (not Instagram)")), "info"
+    if post.status == "PREPARED":
+        lbl = _STAGE_LABEL.get((post.status, post.publish_stage or ""))
+        return (lbl, "info") if lbl else None
+    if post.status == "UNKNOWN_PUBLISH" and post.publish_stage in ("withheld_unsent", "abandoned_unsent"):
+        return ("Held: the publish request was never sent (simulation). Not published; duplicate the post to "
+                "try again", "error")
+    return None
 
 
 def build(db: Session, post: ScheduledPost, role: str) -> DispatchViewOut:
@@ -54,6 +87,8 @@ def build(db: Session, post: ScheduledPost, role: str) -> DispatchViewOut:
     paused = core.pause_reason(db, post) if post.status in _PAUSABLE else None
     if paused:
         label, tone = _PAUSE_LABEL[paused], "warn"
+    elif (pl := _publish_label(post)) is not None:
+        label, tone = pl
     last = db.execute(select(DispatchAction.step, DispatchAction.status, DispatchAction.last_error_code,
                              DispatchAction.attempts, DispatchAction.deliveries, DispatchAction.next_attempt_at)
                       .where(DispatchAction.post_id == post.id, DispatchAction.client_id == post.client_id)
@@ -82,4 +117,29 @@ def build(db: Session, post: ScheduledPost, role: str) -> DispatchViewOut:
         retry_at=last.next_attempt_at if last and last.status == "RETRY_WAIT" else None,
         allowed=actions,
         dispatcher_enabled=s.dispatch_enabled,
+        **_publish_view(db, post, role),
     )
+
+
+def _publish_view(db: Session, post: ScheduledPost, role: str) -> dict:
+    if post.publish_mode is None and post.publish_barrier_at is None:
+        return {}
+    conts = db.execute(select(PublishContainer).where(
+        PublishContainer.post_id == post.id, PublishContainer.client_id == post.client_id,
+        PublishContainer.schedule_generation == post.generation)
+        .order_by(PublishContainer.ordinal, PublishContainer.build)).scalars().all()
+    intent = db.execute(select(PublishIntent).where(PublishIntent.post_id == post.id,
+                                                    PublishIntent.client_id == post.client_id)).scalar_one_or_none()
+    return {
+        "publish_mode": post.publish_mode, "publish_stage": post.publish_stage, "publish_reason": post.publish_reason,
+        "containers": [PublishContainerOut(ordinal=c.ordinal, build=c.build, kind=c.wire_kind, status=c.status,
+                                           polls=c.polls) for c in conts],
+        "intent": PublishIntentOut(status=intent.status, committed_at=intent.committed_at,
+                                   send_started_at=intent.send_started_at, resolved_at=intent.resolved_at,
+                                   outcome_code=intent.outcome_code) if intent else None,
+        "provider_media_id": post.provider_media_id, "published_at": post.published_at,
+        "publish_confirmed_at": post.publish_confirmed_at, "reconcile_reads": post.reconcile_reads,
+        "reconcile_budget": post.reconcile_budget,
+        "can_reconcile": post.status in ("UNKNOWN_PUBLISH", "PUBLISHED_ID_PENDING")
+        and role_allows(role, "post.reconcile"),
+    }

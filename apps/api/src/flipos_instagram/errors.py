@@ -62,6 +62,8 @@ class ErrorCode(StrEnum):
     PREVIEW_COMMITTED = "preview_committed"
     IMPORT_INVALID = "import_invalid"
     IMPORT_TOO_LARGE = "import_too_large"
+    # Prompt 6: simulated publishing
+    PUBLISH_IN_FLIGHT = "publish_in_flight"
 
 
 class FieldError(BaseModel):

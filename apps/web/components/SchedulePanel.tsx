@@ -90,7 +90,11 @@ export default function SchedulePanel({ draft, client, onChange }: {
         <p className="mt-2 text-stone-600">Not scheduled. Drafts never need an Instagram account.</p>
       )}
       {draft.dispatch && draft.status !== "DRAFT" && (
-        <div className="mt-2"><DispatchState view={draft.dispatch} timeZone={client.timezone} /></div>
+        <div className="mt-2">
+          <DispatchState view={draft.dispatch} timeZone={client.timezone}
+            reconcile={{ clientId: client.client_id, draftId: draft.id, version: draft.version,
+              onDone: () => { void api<Draft>(base).then(onChange).catch(() => undefined); } }} />
+        </div>
       )}
 
       {canEdit && (draft.status === "DRAFT" || scheduled) && (

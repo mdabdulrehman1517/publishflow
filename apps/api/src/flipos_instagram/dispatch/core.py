@@ -36,9 +36,10 @@ from ..scheduling import eligibility
 from ..settings import get_settings
 
 PAUSE_LOCK_NS = 727_005
-# Uncertain provider states are quarantined: no dispatch path ever writes to such a post or its actions,
-# whatever their age, lease or delivery count. Only a human reconciliation (Prompt 6+) may move them.
-QUARANTINED = frozenset({"PUBLISHING", "UNKNOWN_PUBLISH"})
+# Possibly-sent provider states are quarantined: no scheduling path ever re-drives such a post or its
+# actions, whatever their age, lease or delivery count. Prompt 6: only RECONCILE (read-only provider reads,
+# see dispatch/publisher.py) and the recording of the one send's own outcome may move them.
+QUARANTINED = frozenset({"PUBLISHING", "UNKNOWN_PUBLISH", "PUBLISHED_ID_PENDING"})
 GLOBAL_KEY = 0
 
 
@@ -111,7 +112,19 @@ STEP_STATUSES = {
     ("HANDOFF", "sweep"): ("PREPARED",),
     ("HANDOFF", "claim"): ("PREPARED",),
     ("HANDOFF", "complete"): ("PREPARED",),
+    # Prompt 6 provider work (simulated publishing). Containers may be built once the post is prepared
+    # (before the due instant); the final publish only from AWAITING_PUBLISHER at/after the due instant.
+    # RECONCILE never uses this predicate: it only reads, and only for posts held after an intent.
+    **{(step, phase): ("PREPARED", "AWAITING_PUBLISHER")
+       for step in ("CREATE_CONTAINER", "POLL_CONTAINER") for phase in ("sweep", "claim", "complete")},
+    **{("PUBLISH", phase): ("AWAITING_PUBLISHER",) for phase in ("sweep", "claim", "complete")},
 }
+
+
+def gate_at(post: ScheduledPost, step: str) -> datetime:
+    """Earliest instant a step may act: preparation work from prepare_at, the handoff and the final
+    publish only from the DATABASE due instant."""
+    return prepare_at(post) if step in ("PREPARE", "CREATE_CONTAINER", "POLL_CONTAINER") else post.scheduled_at
 
 
 def task_of(action: DispatchAction) -> eligibility.DispatchTask:
@@ -129,7 +142,7 @@ def check(db: Session, post: ScheduledPost, conn: InstagramConnection | None, ta
         ClientAccount.id == post.client_id)).scalar_one()
     if post.scheduled_at is None:
         return eligibility.Eligibility(False, "schedule_incomplete")
-    gate = prepare_at(post) if step == "PREPARE" else post.scheduled_at
+    gate = gate_at(post, step)
     result = eligibility.evaluate(post, conn, task, now=now, requires_approval=requires_approval,
                                   live_publishing_enabled=s.live_publishing_enabled,
                                   statuses=STEP_STATUSES[(step, phase)], gate_at=gate, deadline=deadline(post),

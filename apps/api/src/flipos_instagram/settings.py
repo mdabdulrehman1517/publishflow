@@ -166,6 +166,31 @@ class Settings(BaseSettings):
     dispatch_fault_injection: bool = Field(default=False, alias="DISPATCH_FAULT_INJECTION")
     dispatch_fault_file: Path | None = Field(default=None, alias="DISPATCH_FAULT_FILE")
 
+    # --- Prompt 6: simulated publishing through the LOCAL HTTP simulator (default OFF) ---------------
+    # Requires DISPATCH_ENABLED, INSTAGRAM_PROVIDER_MODE=simulated, APP_ENV development|test, local
+    # storage and a trusted internal media origin (see publish_config_problem). It never enables a real
+    # publication: the live adapter cannot be constructed in this phase under any flag combination.
+    publish_simulation_enabled: bool = Field(default=False, alias="PUBLISH_SIMULATION_ENABLED")
+    # Compose-internal origin the SIMULATOR uses to fetch delivery URLs (exact scheme/host/port). Browser
+    # URLs keep MEDIA_PUBLIC_BASE_URL. Empty = publishing idles with a visible reason.
+    media_internal_base_url: str = Field(default="", alias="MEDIA_INTERNAL_BASE_URL")
+    # Provisional contract version used to shape requests (simulated host only in this phase).
+    publish_graph_version: str = Field(default="v27.0", alias="PUBLISH_GRAPH_VERSION", pattern=r"^v\d{1,3}\.\d$")
+    # Early provider preparation: container work may start once the post is PREPARED (before due); the
+    # final publish never opens before the database due instant.
+    publish_early_provider_prepare: bool = Field(default=True, alias="PUBLISH_EARLY_PROVIDER_PREPARE")
+    publish_poll_interval_seconds: float = Field(default=15.0, alias="PUBLISH_POLL_INTERVAL_SECONDS", ge=0.1, le=600)
+    publish_max_polls: int = Field(default=40, alias="PUBLISH_MAX_POLLS", ge=1, le=500)
+    publish_max_container_builds: int = Field(default=3, alias="PUBLISH_MAX_CONTAINER_BUILDS", ge=1, le=10)
+    publish_reconcile_interval_seconds: float = Field(default=60.0, alias="PUBLISH_RECONCILE_INTERVAL_SECONDS",
+                                                      ge=0.1, le=86400)
+    publish_reconcile_max_reads: int = Field(default=5, alias="PUBLISH_RECONCILE_MAX_READS", ge=1, le=100)
+    publish_quota_max_age_seconds: float = Field(default=60.0, alias="PUBLISH_QUOTA_MAX_AGE_SECONDS", ge=1, le=3600)
+    publish_quota_defer_seconds: float = Field(default=60.0, alias="PUBLISH_QUOTA_DEFER_SECONDS", ge=0.5, le=3600)
+    publish_http_connect_timeout: float = Field(default=2.0, alias="PUBLISH_HTTP_CONNECT_TIMEOUT", gt=0, le=30)
+    publish_http_read_timeout: float = Field(default=10.0, alias="PUBLISH_HTTP_READ_TIMEOUT", gt=0, le=120)
+    publish_http_total_deadline: float = Field(default=20.0, alias="PUBLISH_HTTP_TOTAL_DEADLINE", gt=0, le=300)
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins_raw.split(",") if o.strip()]
@@ -206,7 +231,45 @@ class Settings(BaseSettings):
             raise ValueError("MEDIA_SIGNING_KEY must differ from SESSION_SECRET.")
         if self.dispatch_fault_injection and self.environment == "production":
             raise ValueError("DISPATCH_FAULT_INJECTION is a test-only hook and is refused when APP_ENV=production.")
+        if self.publish_simulation_enabled:
+            if self.environment == "production":
+                raise ValueError("PUBLISH_SIMULATION_ENABLED is refused when APP_ENV=production.")
+            if mode != "simulated":
+                raise ValueError("PUBLISH_SIMULATION_ENABLED requires INSTAGRAM_PROVIDER_MODE=simulated.")
+            if self.storage_backend != "local":
+                raise ValueError("PUBLISH_SIMULATION_ENABLED requires STORAGE_BACKEND=local (R2 delivery is "
+                                 "unverified in this phase).")
         return self
+
+    def publish_config_problem(self) -> str | None:
+        """Why simulated publishing must stay idle (None = it may run). Checked by the API, the sweep, the
+        worker at claim and again at the final gate. Off by default."""
+        if not self.publish_simulation_enabled:
+            return "publish_simulation_disabled"
+        problem = self.dispatch_config_problem()
+        if problem:
+            return problem
+        if self.environment not in ("development", "test"):
+            return "simulation_refused_in_production"
+        if self.live_publishing_enabled:
+            return "live_publishing_refused"
+        if self.instagram_provider_mode != "simulated":
+            return "provider_mode_unsupported"
+        if self.storage_backend != "local":
+            return "storage_backend_unsupported"
+        if not self.media_internal_base_url.strip():
+            return "media_internal_origin_missing"
+        from urllib.parse import urlsplit
+        try:
+            u = urlsplit(self.media_internal_base_url.strip())
+            port = u.port
+        except ValueError:
+            return "media_internal_origin_invalid"
+        if u.scheme not in ("http", "https") or not u.hostname or u.path not in ("", "/") or u.query or port == 0:
+            return "media_internal_origin_invalid"
+        if not self.sim_internal_url.strip():
+            return "simulator_not_configured"
+        return None
 
     def dispatch_config_problem(self) -> str | None:
         """Why the dispatch processes must stay idle (None = they may run). Checked at start and on every

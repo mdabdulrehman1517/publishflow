@@ -172,3 +172,30 @@ def outbox(db) -> list[DispatchOutbox]:
 def events(db, post_id) -> list[str]:
     return list(db.execute(text("SELECT event_type FROM publish_audit_logs WHERE post_id = :p ORDER BY id"),
                            {"p": str(post_id)}).scalars())
+
+
+def quarantine_fixture(db, post_id, status: str, action_id) -> None:
+    """Prompt 6 (T5-15 kept): put a post into an uncertain provider state the way 0006 allows it: a
+    FINISHED container and a committed intent (the barrier requires one), then the barrier and status."""
+    from flipos_instagram.models import PublishContainer, PublishIntent
+
+    p = post(db, post_id)
+    cont = PublishContainer(client_id=p.client_id, post_id=p.id, revision_no=p.current_revision_no,
+                            schedule_generation=p.generation, ordinal=0, build=1, wire_kind="IMAGE",
+                            provider_environment=p.target_environment, provider_account_id=p.target_account_id,
+                            connection_id=p.target_connection_id, connection_generation=p.target_connection_generation,
+                            provider_container_id="sim:17900000009999", status="FINISHED")
+    db.add(cont)
+    db.flush()
+    now = db.execute(text("SELECT clock_timestamp()")).scalar_one()
+    db.add(PublishIntent(client_id=p.client_id, post_id=p.id, revision_no=p.current_revision_no,
+                         schedule_generation=p.generation, provider_environment=p.target_environment,
+                         provider_account_id=p.target_account_id, connection_id=p.target_connection_id,
+                         connection_generation=p.target_connection_generation, container_id=cont.id,
+                         provider_container_id=cont.provider_container_id, action_id=action_id, fence=1,
+                         permit=uuid.uuid4(), sender="worker:fixture", status="COMMITTED", committed_at=now))
+    db.flush()
+    db.execute(text("UPDATE scheduled_posts SET status = :s, publish_barrier_at = :t, "
+                    "provider_container_id = 'fixture-container' WHERE id = :p"),
+               {"s": status, "t": now, "p": p.id})
+    db.commit()
