@@ -23,7 +23,7 @@ _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-~+/=]+")
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@]*):([^@\s/]+)@")
 _JSONISH_RE = re.compile(r"(?i)(\"(?:access_token|refresh_token|client_secret|token)\"\s*:\s*\")[^\"]*")
 
-LOGGERS = ("uvicorn", "uvicorn.access", "uvicorn.error", "flipos", "flipos.media", "flipos.media.worker", "httpx",
+LOGGERS = ("uvicorn", "uvicorn.access", "uvicorn.error", "flipos", "flipos.signin", "flipos.media", "flipos.media.worker", "httpx",
            "httpcore", "meta_sim", "botocore", "boto3", "urllib3",
            # Prompt 5: dispatcher processes, Celery and its transport
            "flipos.dispatch", "celery", "kombu", "redis")

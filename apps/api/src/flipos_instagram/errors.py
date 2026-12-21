@@ -25,6 +25,8 @@ class ErrorCode(StrEnum):
     INVALID_TRANSITION = "invalid_transition"
     NOT_SCHEDULABLE = "not_schedulable"
     LAST_ADMIN = "last_admin"
+    ALREADY_MEMBER = "already_member"
+    ONLY_SIGN_IN = "only_sign_in"
     RATE_LIMITED = "rate_limited"
     NOT_READY = "not_ready"
     INTERNAL = "internal_error"

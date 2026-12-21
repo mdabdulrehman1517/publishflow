@@ -22,6 +22,7 @@ const NAV: { href: string; label: string; title: string; icon: IconName; testId:
   { href: "/schedule", label: "Schedule List", title: "Schedule list", icon: "clock", testId: "nav-schedule" },
   { href: "/imports", label: "Bulk Import", title: "Bulk import", icon: "upload", testId: "nav-imports" },
   { href: "/settings/instagram", label: "Connected Accounts", title: "Connected accounts", icon: "link", testId: "nav-instagram" },
+  { href: "/settings/team", label: "Team", title: "Team and sign-in", icon: "users", testId: "nav-team" },
 ];
 
 // Every page mounts its own shell. The last session is kept so moving between pages does not flash a

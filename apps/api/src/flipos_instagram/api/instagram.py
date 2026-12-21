@@ -23,7 +23,9 @@ from ..errors import AppError, ErrorCode, err
 from ..providers.simulated import ns
 from ..schemas import ConnectionStatusOut, ConnectStartIn, ConnectStartOut, DisconnectIn, HealthOut, SelectIn
 from ..services import connections as svc
+from ..services import facebook_signin
 from ..settings import get_settings
+from .auth import finish_facebook
 
 router = APIRouter(tags=["instagram"])
 client_router = APIRouter(prefix="/clients/{client_id}/instagram", tags=["instagram"])
@@ -76,6 +78,8 @@ def disconnect(body: DisconnectIn, ctx: ClientMutationDep, db: DbDep, request: R
             responses={303: {"description": "Redirect to the allowlisted return path with a result code"}})
 def oauth_callback(request: Request, db: DbDep, state: str | None = None, code: str | None = None,
                    error: str | None = None):
+    if (state or "").startswith(facebook_signin.STATE_PREFIX):
+        return finish_facebook(db, request, state=state, code=code, error=error)
     result = svc.handle_callback(db, request, state=state, code=code, error=error)
     resp = RedirectResponse(result.location(), status_code=303)
     resp.headers["Referrer-Policy"] = "no-referrer"  # the inbound URL carried code/state

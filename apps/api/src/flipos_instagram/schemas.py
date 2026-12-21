@@ -42,6 +42,43 @@ class SessionOut(BaseModel):
     mode: Literal["local-only"] = "local-only"
     live_publishing_enabled: bool = False
     instagram_provider_mode: Literal["disabled", "simulated", "live"] = "disabled"
+    facebook_available: bool = False   # this server can sign people in with Facebook
+    facebook_linked: bool = False
+    facebook_only: bool = False      # no other way to sign in to this account
+
+
+class SignInOptionsOut(BaseModel):
+    facebook: bool
+
+
+class FacebookStartIn(Strict):
+    invite: str | None = Field(default=None, min_length=20, max_length=100)
+
+
+class AuthorizeOut(BaseModel):
+    authorize_url: str
+
+
+class InviteTokenIn(Strict):
+    token: str = Field(min_length=20, max_length=100)
+
+
+class InvitePreviewOut(BaseModel):
+    client_name: str
+    role: str
+
+
+class InviteIn(Strict):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$")
+    role: Role
+
+
+class InviteOut(BaseModel):
+    id: uuid.UUID
+    email: str
+    role: str
+    expires_at: datetime
+    url: str | None = None   # only in the answer that creates it; it cannot be read again
 
 
 class SelectClientIn(Strict):

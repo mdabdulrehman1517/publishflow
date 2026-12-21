@@ -93,7 +93,7 @@ def test_blank_database_upgrade_matches_models_and_second_upgrade_preserves_rows
         pgtest.drop_database(name)
 
 
-HEAD = "0007"
+HEAD = "0008"
 EXPECTED_CHECKS = {
     "ck_instagram_connections_status_valid", "ck_instagram_connections_environment_valid",
     "ck_instagram_connections_seed_rows_are_synthetic", "ck_instagram_connections_identity_namespace",
@@ -558,17 +558,15 @@ def _upgrade_0006_to_0007(eng, url) -> None:
     with eng.connect() as c:
         tables = _tables_at(c)
         before = _fingerprint(c, tables)
-    pgtest.upgrade(url)
+    pgtest.upgrade(url, "0007")
     with eng.connect() as c:
-        assert c.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
         assert c.scalar(text("SELECT count(*) FROM scheduled_posts WHERE publish_mode IS NOT NULL")) == 0
         assert c.scalar(text("SELECT count(*) FROM post_revisions WHERE audio IS NOT NULL")) == 0
-        diff = compare_metadata(MigrationContext.configure(c, opts={"compare_type": True}), Base.metadata)
-    assert diff == [], f"models and migrations disagree after 0006 -> 0007: {diff}"
+    _upgrade_0007_to_0008(eng, url)
     pgtest.downgrade(url, "0006")
     with eng.connect() as c:
         assert _fingerprint(c, tables) == before, "0006 -> 0007 -> 0006 changed existing rows"
-    pgtest.upgrade(url)
+    pgtest.upgrade(url, "0007")
     with eng.begin() as c:
         client, user = c.execute(text("SELECT client_id, user_id FROM memberships LIMIT 1")).one()
         c.execute(text("INSERT INTO media_uploads (client_id, created_by_user_id, purpose, declared_content_type, "
@@ -581,9 +579,32 @@ def _upgrade_0006_to_0007(eng, url) -> None:
     pgtest.downgrade(url, "0006")
 
 
+def _upgrade_0007_to_0008(eng, url) -> None:
+    """Facebook sign-in: nobody is linked by the upgrade, and it is reversible until an account depends on it."""
+    with eng.connect() as c:
+        tables = _tables_at(c)
+        before = _fingerprint(c, tables)
+    pgtest.upgrade(url)
+    with eng.connect() as c:
+        assert c.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+        assert c.scalar(text("SELECT count(*) FROM users WHERE facebook_user_id IS NOT NULL")) == 0
+        diff = compare_metadata(MigrationContext.configure(c, opts={"compare_type": True}), Base.metadata)
+    assert diff == [], f"models and migrations disagree after 0007 -> 0008: {diff}"
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO users(email,display_name,password_hash,auth_issuer,facebook_user_id) "
+                       "VALUES ('fb@example.test','F','h','facebook','1')"))
+    with pytest.raises(Exception, match="refused"):
+        pgtest.downgrade(url, "0007")
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM users WHERE auth_issuer = 'facebook'"))
+    pgtest.downgrade(url, "0007")
+    with eng.connect() as c:
+        assert _fingerprint(c, tables) == before, "0007 -> 0008 -> 0007 changed existing rows"
+
+
 # Convention for later phases: add a test here that upgrades a scratch DB to the PREVIOUS head,
 # inserts representative seeded rows, then upgrades to the new head and asserts the rows survive.
-# 0001 -> 0002, 0002 -> 0003, 0003 -> 0004, 0004 -> 0005, 0005 -> 0006 (T6-24) and 0006 -> 0007 are covered above.
+# 0001 -> 0002, 0002 -> 0003, 0003 -> 0004, 0004 -> 0005, 0005 -> 0006 (T6-24), 0006 -> 0007 and 0007 -> 0008 are covered above.
 def test_previous_revision_upgrade_hook_is_ready():
     from alembic.config import Config
     from alembic.script import ScriptDirectory

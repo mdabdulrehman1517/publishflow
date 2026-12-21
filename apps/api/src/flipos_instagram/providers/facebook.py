@@ -134,6 +134,24 @@ class FacebookLoginAdapter:
                        "response_type": "code", "scope": ",".join(self.requested_scopes), "auth_type": "rerequest"})
         return f"{DIALOG_ORIGIN}/{self._v}/dialog/oauth?{q}"
 
+    def sign_in_url(self, *, state: str, redirect_uri: str) -> str:
+        """Signing a person in to PublishFlow: their public profile and nothing else."""
+        q = urlencode({"client_id": self._app_id, "redirect_uri": redirect_uri, "state": state,
+                       "response_type": "code", "scope": "public_profile"})
+        return f"{DIALOG_ORIGIN}/{self._v}/dialog/oauth?{q}"
+
+    def sign_in_identity(self, *, code: str, redirect_uri: str) -> tuple[str, str]:
+        """(user id, name) of the person who signed in. The token is used here and dropped."""
+        token = self._token_from(self._get("/oauth/access_token", {
+            "client_id": self._app_id, "client_secret": self._app_secret, "redirect_uri": redirect_uri, "code": code},
+            exchange=True))
+        user = self._inspect(token).get("user_id")
+        me = self._get("/me", {"fields": "id,name"}, token=token)
+        if not isinstance(user, str) or not _ID.match(user) or me.get("id") != user:
+            raise ProviderError("malformed")
+        name = me.get("name")
+        return user, name.strip() if isinstance(name, str) else ""
+
     def exchange_code(self, *, code: str, code_verifier: str, redirect_uri: str) -> TokenGrant:
         short = self._token_from(self._get("/oauth/access_token", {
             "client_id": self._app_id, "client_secret": self._app_secret, "redirect_uri": redirect_uri, "code": code},

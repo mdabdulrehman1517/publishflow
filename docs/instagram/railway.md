@@ -39,6 +39,19 @@ To go back, open the service in Railway, then **Deployments > the earlier one > 
 
 To stop publishing at once, set `LIVE_PUBLISHING_ENABLED=false` and redeploy both.
 
+## Sign in with Facebook
+
+It uses the same Meta app and the same redirect address, so it appears by itself once `INSTAGRAM_PROVIDER_MODE=live`.
+
+- **You:** sign in with your password once, open **Team** and choose **Link Facebook**. After that one click is enough.
+- **Others:** an admin creates an invite link under **Team**. It works once, for 7 days, and the person joins with
+  their own Facebook account. A Facebook account that is neither linked nor invited is refused.
+- Signing in only reads the person's name and id. The Instagram account is still connected under **Connected Accounts**.
+- While the Meta app is in development mode, Facebook only lets in people who have a role in the app
+  (**App roles** in the Meta dashboard). Others need the app to be published.
+- Accounts made from an invite have no password. If the Meta app is ever replaced by another one, they need a new invite
+  with another address, because Facebook ids are specific to an app.
+
 ## Keep safe
 
 - `.env.railway` on the computer that set this up holds the encryption keys and the first sign-in. It is git-ignored.

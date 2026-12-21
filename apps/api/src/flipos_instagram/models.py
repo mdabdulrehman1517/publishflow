@@ -75,13 +75,15 @@ class User(Base):
     __table_args__ = (
         CheckConstraint("email = lower(email)", name="email_lowercase"),
         UniqueConstraint("email", name="uq_users_email"),
+        UniqueConstraint("facebook_user_id", name="uq_users_facebook_user_id"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
     email: Mapped[str] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(200))
     password_hash: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
-    auth_issuer: Mapped[str] = mapped_column(String(40), server_default="local-only")
+    auth_issuer: Mapped[str] = mapped_column(String(40), server_default="local-only")  # "facebook": has no password
+    facebook_user_id: Mapped[str | None] = mapped_column(String(40))  # specific to our Meta app
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
 
@@ -111,6 +113,27 @@ class Membership(Base):
     role: Mapped[str] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+
+
+class WorkspaceInvite(Base):
+    """One-time invite, accepted by signing in with Facebook. The link's token is stored only as a digest."""
+
+    __tablename__ = "workspace_invites"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_workspace_invites_token_hash"),
+        CheckConstraint(_in("role", [r.value for r in Role]), name="role_valid"),
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
+        Index("ix_workspace_invites_client_id", "client_id"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client_accounts.id", ondelete="CASCADE"))
+    email: Mapped[str] = mapped_column(String(320))
+    role: Mapped[str] = mapped_column(String(20))
+    token_hash: Mapped[str] = mapped_column(String(64))
+    invited_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AuthSession(Base):

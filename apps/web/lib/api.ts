@@ -33,6 +33,7 @@ export type Session = {
   mode: "local-only";
   live_publishing_enabled: boolean;
   instagram_provider_mode: ProviderMode;
+  facebook_available: boolean; facebook_linked: boolean; facebook_only: boolean;
 };
 export type Draft = {
   id: string; client_id: string; status: string; caption: string; revision: number; version: number;

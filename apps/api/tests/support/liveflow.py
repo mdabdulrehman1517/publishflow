@@ -121,7 +121,7 @@ class FakeBucket:
 
 
 # --------------------------------------------------------------------------------------------- Meta
-OPS = {("GET", "access_token"): "token", ("GET", "debug_token"): "debug_token", ("GET", "accounts"): "accounts",
+OPS = {("GET", "access_token"): "token", ("GET", "debug_token"): "debug_token", ("GET", "accounts"): "accounts", ("GET", "me"): "me",
        ("POST", "media"): "create", ("GET", "media"): "recent", ("POST", "media_publish"): "publish",
        ("GET", "content_publishing_limit"): "quota", ("GET", "ig_audio"): "audio_search"}
 
@@ -142,6 +142,8 @@ class FakeMeta:
     quota_total: int = 100
     audio_gone: bool = False
     codes: set = field(default_factory=set)
+    user_id: str = "990001"
+    user_name: str = "Dana Example"
     seq: int = 0
 
     def count(self, op: str) -> int:
@@ -220,8 +222,11 @@ class FakeMeta:
 
     def _do_debug_token(self, _id, p, _auth):
         page = p["input_token"].startswith("EAApage")
-        return {"data": {"app_id": self.app_id, "is_valid": self.valid, "scopes": self.scopes, "user_id": "990001",
+        return {"data": {"app_id": self.app_id, "is_valid": self.valid, "scopes": self.scopes, "user_id": self.user_id,
                          "expires_at": 0 if page else 1_900_000_000}}
+
+    def _do_me(self, *_):
+        return {"id": self.user_id, "name": self.user_name}
 
     def _do_accounts(self, *_):
         return {"data": [
