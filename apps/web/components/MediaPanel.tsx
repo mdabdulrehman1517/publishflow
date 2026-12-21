@@ -6,7 +6,7 @@ import {
   canRetry, declaredType, describeAsset, FORMAT_LABELS, isTerminal, move, phaseFromUpload, phaseLabel, precheck,
   PutError, putFile, type Asset, type Capabilities, type DraftMedia, type ItemPhase, type PostFormat, type Upload,
 } from "@/lib/media";
-import { Icon } from "@/components/ui";
+import { Icon, IconButton, Progress } from "@/components/ui";
 import { isLiveMode, isRealServer } from "@/lib/mode";
 
 export type MediaItem = {
@@ -209,96 +209,86 @@ export default function MediaPanel({ clientId, draftId, editable, format, onForm
   const accept = caps ? [...caps.accepted_types.IMAGE, ...caps.accepted_types.VIDEO].join(",") : "";
   const issuesFor = (it: MediaItem) => (format && it.asset && "compatibility" in it.asset ? it.asset.compatibility[format] ?? [] : []);
 
+  const canAdd = editable && !!caps && caps.uploads_enabled !== false;
+  const drop = canAdd ? {
+    onDragOver: (e: React.DragEvent) => { e.preventDefault(); setDragging(true); },
+    onDragLeave: (e: React.DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); },
+    onDrop: (e: React.DragEvent) => { e.preventDefault(); setDragging(false); void addFiles(e.dataTransfer.files); },
+  } : {};
+  const zone = `flex w-full flex-col items-center justify-center rounded-xl border border-dashed text-center transition-colors duration-150 ${dragging ? "border-brand bg-selected text-brand-ink" : "border-field bg-sunken text-muted hover:border-brand hover:bg-selected hover:text-brand-ink"}`;
+
   return (
-    <section className="card p-5" aria-labelledby="media-h">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 id="media-h" className="flex-1 text-sm font-semibold">Media</h2>
-        <label className="flex items-center gap-1 text-sm">
-          <span className="text-zinc-600">Format</span>
-          <select data-testid="format-select" disabled={!editable} value={format ?? ""}
-            onChange={(e) => onFormat((e.target.value || null) as PostFormat | null)}
-            className="input">
+    <section aria-labelledby="media-h" data-testid="dropzone" {...drop}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 id="media-h" className="h2 flex-1">Media</h2>
+        <label className="flex items-center gap-2 text-[13px] font-semibold text-muted">Format
+          <select data-testid="format-select" disabled={!editable} value={format ?? ""} onChange={(e) => onFormat((e.target.value || null) as PostFormat | null)} className="input">
             <option value="">No media (caption only)</option>
             {(Object.keys(FORMAT_LABELS) as PostFormat[]).map((f) => <option key={f} value={f}>{FORMAT_LABELS[f]}</option>)}
           </select>
         </label>
-        {caps && <span className="w-full text-xs text-zinc-500">{isLiveMode() ? "Checked against Instagram's published limits" : isRealServer() ? "Instagram's own limits are checked once Instagram is set up" : `Local demo limits (${caps.profile_version}) · not checked against Instagram`}</span>}
       </div>
-      {capsError && <p role="alert" className="mt-2 text-sm text-red-700">{capsError}</p>}
-
-      {editable && caps && caps.uploads_enabled !== false && (
-        <div
-          data-testid="dropzone"
-          onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => { e.preventDefault(); setDragging(false); void addFiles(e.dataTransfer.files); }}
-          className={`mt-3 rounded-xl border-2 border-dashed p-6 text-center text-sm transition-colors ${dragging ? "border-brand-500 bg-brand-50" : "border-zinc-300 bg-zinc-50/60"}`}
-        >
-          <Icon name="upload" className="mx-auto mb-2 h-6 w-6 text-brand-600" />
-          <p>Drop JPEG, PNG, MP4 or MOV files here, or{" "}
-            <button type="button" onClick={() => inputRef.current?.click()} className="link">choose files</button>.
-          </p>
-          <p className="mt-1 text-xs text-zinc-500">PNG images are converted to JPEG and marked on the item.</p>
-          <input ref={inputRef} data-testid="file-input" type="file" multiple accept={accept} className="sr-only"
-            aria-label="Choose media files" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
-        </div>
-      )}
-      {caps && caps.uploads_enabled === false && (
-        <p className="mt-2 text-sm text-zinc-600">Uploads are not configured on this server. Caption-only drafts still work.</p>
-      )}
-
+      {capsError && <p role="alert" className="mt-2 text-bad-ink">{capsError}</p>}
+      {caps && caps.uploads_enabled === false && <p className="mt-2 text-muted">Uploads are not configured on this server. Caption-only drafts still work.</p>}
+      {canAdd && <input ref={inputRef} data-testid="file-input" type="file" multiple accept={accept} className="sr-only" tabIndex={-1}
+        aria-label="Choose media files" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />}
       <p aria-live="polite" className="sr-only" data-testid="media-announce">{announce}</p>
 
-      {items.length > 0 && (
-        <ol className="mt-3 space-y-2" data-testid="media-list">
-          {items.map((it, i) => {
-            const issues = issuesFor(it);
-            const preview = it.phase === "ready" && it.assetId ? `/api/clients/${clientId}/assets/${it.assetId}/preview` : it.localUrl;
-            return (
-              <li key={it.key} data-testid="media-item" data-phase={it.phase} className="flex gap-3 rounded-lg border border-zinc-200 p-2.5">
-                <div className="h-16 w-16 flex-none overflow-hidden rounded-lg bg-zinc-100">
-                  {preview && it.kind === "IMAGE" && <img src={preview} alt="" className="h-full w-full object-cover" />}
-                  {preview && it.kind === "VIDEO" && <video src={preview} muted preload="metadata" className="h-full w-full object-cover" />}
-                </div>
-                <div className="min-w-0 flex-1 text-sm">
-                  <p className="truncate font-medium"><span className="text-zinc-500">{i + 1}.</span> {it.filename}</p>
-                  <p data-testid="media-phase" className={it.phase === "ready" ? "text-teal-800" : it.phase === "rejected" || it.phase === "failed" ? "text-red-700" : "text-zinc-600"}>
-                    {phaseLabel(it.phase, it.percent)}
-                    {it.asset && it.phase === "ready" && <> · {describeAsset(it.asset)}</>}
-                  </p>
-                  {it.phase === "uploading" && (
-                    <progress className="w-full" max={100} value={Math.min(99, it.percent)} aria-label={`Upload progress for ${it.filename}`} />
-                  )}
-                  {it.asset?.converted_from === "image/png" && (
-                    <p data-testid="converted-badge" className="text-xs text-amber-800">Converted from PNG to JPEG (transparent areas filled white)</p>
-                  )}
-                  {it.error && (
-                    <p role="alert" data-testid="media-error" className="text-xs text-red-700">
-                      {it.error.message} {it.error.remedy && <span className="text-zinc-700">{it.error.remedy}</span>}
-                    </p>
-                  )}
-                  {issues.map((x) => (
-                    <p key={x.code} className="text-xs text-amber-800" data-testid="media-issue">
-                      {format && FORMAT_LABELS[format]}: {x.message} {x.suggestion}
-                    </p>
-                  ))}
-                </div>
-                {editable && (
-                  <div className="flex flex-none flex-col gap-1 text-xs">
-                    <button type="button" disabled={i === 0} onClick={() => reorder(i, -1)} aria-label={`Move ${it.filename} up`}
-                      className="btn btn-sm">↑</button>
-                    <button type="button" disabled={i === items.length - 1} onClick={() => reorder(i, 1)} aria-label={`Move ${it.filename} down`}
-                      className="btn btn-sm">↓</button>
-                    {!isTerminal(it.phase) && <button type="button" onClick={() => void cancel(it)} className="underline">Cancel</button>}
-                    {canRetry(it.phase) && it.file && it.uploadId && <button type="button" onClick={() => void retry(it)} className="underline">Retry</button>}
-                    <button type="button" onClick={() => remove(it)} className="underline" aria-label={`Remove ${it.filename}`}>Remove</button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+      {items.length === 0 && canAdd && (
+        <button type="button" onClick={() => inputRef.current?.click()} className={`mt-3 px-6 py-10 ${zone}`}>
+          <Icon name="upload" className="size-6" />
+          <span className="mt-2.5 font-semibold text-ink">Drop files here or choose them</span>
+          <span className="mt-0.5 text-[13px]">JPEG, PNG, MP4 or MOV. PNG images are converted to JPEG.</span>
+        </button>
       )}
+      {items.length === 0 && !editable && <p className="mt-2 text-muted">This post has no media.</p>}
+
+      {items.length > 0 && (
+        <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 lg:grid-cols-2 min-[90rem]:grid-cols-3 min-[110rem]:grid-cols-4">
+          <ol className="contents" data-testid="media-list">
+            {items.map((it, i) => {
+              const issues = issuesFor(it);
+              const preview = it.phase === "ready" && it.assetId ? `/api/clients/${clientId}/assets/${it.assetId}/preview` : it.localUrl;
+              const bad = it.phase === "rejected" || it.phase === "failed";
+              // aria-disabled, not disabled: moving an item to the end must not throw keyboard focus away.
+              const mover = (delta: -1 | 1, off: boolean) => (
+                <IconButton icon={delta < 0 ? "left" : "right"} label={`Move ${it.filename} ${delta < 0 ? "up" : "down"}`} tip={null} aria-disabled={off} onClick={() => { if (!off) reorder(i, delta); }}
+                  className={`btn-ghost btn-sm ${off ? "cursor-not-allowed! opacity-35" : ""}`} />
+              );
+              return (
+                <li key={it.key} data-testid="media-item" data-phase={it.phase} className="min-w-0">
+                  <div className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-xl ${bad ? "bg-bad-soft text-bad-ink" : it.kind === "VIDEO" ? "bg-[#26232f] text-white" : "bg-neutral-soft text-subtle"}`}>
+                    {preview && it.kind === "IMAGE" ? <img src={preview} alt="" className="size-full object-cover" />
+                      : preview && it.kind === "VIDEO" ? <video src={preview} muted preload="metadata" className="size-full object-cover" />
+                        : <Icon name={bad ? "alert" : it.kind === "VIDEO" ? "video" : "image"} className="size-7" />}
+                    <span aria-hidden="true" className="absolute bottom-2 left-2 flex h-6 min-w-6 items-center justify-center rounded-md bg-[#15131c]/85 px-1 text-xs font-bold text-white tabular-nums">{i + 1}</span>
+                    {!isTerminal(it.phase) && <span className="absolute inset-x-2.5 top-2.5"><Progress value={it.phase === "uploading" ? Math.min(99, it.percent) : undefined} label={`Upload progress for ${it.filename}`} /></span>}
+                  </div>
+                  <p className="mt-2 truncate text-[13px] leading-[18px] font-semibold" title={it.filename}><span className="sr-only">{i + 1}. </span>{it.filename}</p>
+                  <p data-testid="media-phase" className={`text-xs leading-4 ${it.phase === "ready" ? "text-subtle" : bad ? "font-semibold text-bad-ink" : "text-muted"}`}>
+                    {phaseLabel(it.phase, it.percent)}{it.asset && it.phase === "ready" && <> · {describeAsset(it.asset)}</>}
+                  </p>
+                  {it.asset?.converted_from === "image/png" && <p data-testid="converted-badge" className="mt-1 text-xs leading-4 text-warn-ink">Converted from PNG to JPEG. Transparent areas are now white.</p>}
+                  {it.error && <p role="alert" data-testid="media-error" className="mt-1 text-xs leading-4 text-bad-ink">{it.error.message} {it.error.remedy}</p>}
+                  {issues.map((x) => <p key={x.code} className="mt-1 text-xs leading-4 text-warn-ink" data-testid="media-issue">{format && FORMAT_LABELS[format]}: {x.message} {x.suggestion}</p>)}
+                  {editable && (
+                    <div className="mt-1 -ml-2 flex flex-wrap items-center">
+                      {items.length > 1 && <>{mover(-1, i === 0)}{mover(1, i === items.length - 1)}</>}
+                      <IconButton icon="trash" label={`Remove ${it.filename}`} tip={null} className="btn-ghost btn-sm" onClick={() => remove(it)} />
+                      {!isTerminal(it.phase) && <button type="button" onClick={() => void cancel(it)} className="btn btn-ghost btn-sm">Cancel</button>}
+                      {canRetry(it.phase) && it.file && it.uploadId && <button type="button" onClick={() => void retry(it)} className="btn btn-sm">Retry</button>}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+          {canAdd && (
+            <button type="button" onClick={() => inputRef.current?.click()} className={`aspect-square ${zone}`}><Icon name="plus" className="size-5" /><span className="mt-1.5 text-[13px] font-semibold">Add media</span></button>
+          )}
+        </div>
+      )}
+      {caps && <p className="hint mt-3">{isLiveMode() ? "Checked against Instagram's published limits." : isRealServer() ? "Instagram's own limits are checked once Instagram is set up." : `Checked against local demo limits (${caps.profile_version}), not by Instagram.`}</p>}
     </section>
   );
 }

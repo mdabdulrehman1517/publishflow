@@ -8,18 +8,18 @@ import AudioPanel from "@/components/AudioPanel";
 import InstagramPreview from "@/components/InstagramPreview";
 import MediaPanel, { itemFromDraftMedia, type MediaItem } from "@/components/MediaPanel";
 import SchedulePanel from "@/components/SchedulePanel";
-import { Alert, Icon, StatusPill } from "@/components/ui";
+import { Alert, AlertAction, Icon, StatusPill } from "@/components/ui";
 import { api, ApiError, type Draft } from "@/lib/api";
 import type { ConnectionStatus } from "@/lib/instagram";
 import { isRealServer, livePublishing } from "@/lib/mode";
-import { isEditable } from "@/lib/posts";
+import { isDate, isEditable } from "@/lib/posts";
 import { StaleGuard, type PostFormat } from "@/lib/media";
 
-const CHECK_TEXT = {
-  none: "No media attached (caption-only draft).",
-  incomplete: "Media incomplete. The draft is saved; add more before it can be published.",
-  complete: "Media fits the chosen format",
-  invalid: "Media does not fit the chosen format.",
+const CHECK = {
+  none: { text: "No media yet. A caption-only draft can be saved, but Instagram needs an image or a video.", cls: "text-muted", icon: "info" },
+  incomplete: { text: "More media is needed before this can be published. The draft itself is saved.", cls: "text-warn-ink", icon: "alert" },
+  complete: { text: "The saved media fits this format", cls: "text-muted", icon: "check" },
+  invalid: { text: "The saved media does not fit this format.", cls: "text-bad-ink", icon: "alert" },
 } as const;
 
 /** Keep pending uploads visible after a save; verified items come back from the server in its order. */
@@ -45,6 +45,7 @@ function Editor() {
   const [msg, setMsg] = useState<{ kind: "ok" | "err" | "conflict"; text: string; fields?: string[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [handle, setHandle] = useState<string | null>(null);
+  const [suggestedDate] = useState(() => { const d = new URLSearchParams(window.location.search).get("date"); return isDate(d) ? d : undefined; });
   const guard = useRef(new StaleGuard());
   const base = `/clients/${client.client_id}/drafts/${id}`;
 
@@ -62,7 +63,7 @@ function Editor() {
       setMsg(null);
     } catch (e) {
       if (!guard.current.isCurrent(ticket)) return;
-      setMsg({ kind: "err", text: e instanceof ApiError && e.status === 404 ? "Draft not found for this client." : "Could not load the draft." });
+      setMsg({ kind: "err", text: e instanceof ApiError && e.status === 404 ? "This post was not found for this client." : "Could not load the post." });
     }
   }, [base, client.client_id]);
 
@@ -121,82 +122,87 @@ function Editor() {
     }
   }
 
-  const back = <Link href="/drafts" className="inline-flex items-center gap-1 text-sm font-medium text-zinc-600 hover:text-zinc-900"><Icon name="left" />All posts</Link>;
+  const back = <Link href="/drafts" className="btn btn-ghost -ml-3"><Icon name="left" />All posts</Link>;
   if (!draft) {
-    return msg ? <div className="space-y-4">{back}<Alert tone="error">{msg.text}</Alert></div>
-      : <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]"><div className="skeleton h-96" /><div className="skeleton h-96" /></div>;
+    return msg ? <div className="page">{back}<Alert tone="error" className="mt-3">{msg.text} <AlertAction onClick={() => void load()}>Try again</AlertAction></Alert></div>
+      : <div className="page grid gap-7 lg:grid-cols-[minmax(0,1fr)_20rem]"><div className="space-y-5"><div className="skeleton h-44" /><div className="skeleton h-64" /></div><div className="skeleton h-96" /></div>;
   }
   // The server lists what is allowed: a saved schedule stays editable (it re-validates and resets approval),
   // while published, publishing and uncertain posts are locked.
   const editable = canEdit && isEditable(draft);
   const hashtags = text.match(/#[\p{L}\p{N}_]+/gu)?.length ?? 0;
+  const check = CHECK[draft.media_check.state];
 
   return (
-    <>
-      <div className="flex flex-wrap items-center gap-3">
+    <div className="flex min-h-[calc(100dvh-4rem)] flex-col">
+      <div className="sticky top-14 z-10 flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-4 py-2 sm:px-7">
         {back}
-        <StatusPill status={draft.status} />
-        <p className="text-xs text-zinc-500" data-testid="draft-meta">
-          {draft.status} · revision {draft.revision}
-          {draft.schedule ? ` · saved schedule ${draft.schedule.utc}` : " · not scheduled"}
-          {draft.external_id ? ` · import id ${draft.external_id}` : ""}{livePublishing() ? "" : " · publishing disabled"}
+        <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-muted" data-testid="draft-meta">
+          <StatusPill status={draft.status} />
+          <span className="max-md:sr-only">Revision {draft.revision} · {draft.schedule ? "scheduled" : "not scheduled"}{draft.external_id ? ` · import reference ${draft.external_id}` : ""}{livePublishing() ? "" : " · publishing disabled"}</span>
         </p>
+        {editable && (
+          <>
+            <span className={`text-[13px] font-medium max-sm:order-last max-sm:w-full ${dirty ? "text-warn-ink" : "text-muted"}`} data-testid="save-state">{dirty ? "Unsaved changes" : "All changes saved"}</span>
+            <button form="post-form" disabled={saving} className="btn btn-primary">{saving ? "Saving…" : "Save changes"}</button>
+          </>
+        )}
       </div>
-      {!editable && (
-        <Alert tone="info" className="mt-4" testId="locked-note">
-          {canEdit ? "This post can no longer be edited in its current state. Its content and history are kept." : `Your role (${client.role}) can view this post but not edit it.`}
-        </Alert>
-      )}
-      <div className="mt-4 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
-        <form onSubmit={save} className="min-w-0 space-y-4">
-          <section className="card p-5">
+
+      <div className="grid flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_21rem] lg:grid-rows-[auto_1fr] xl:grid-cols-[minmax(0,1fr)_19.5rem_19.5rem] xl:grid-rows-1">
+        <form id="post-form" onSubmit={save} className="min-w-0 space-y-8 px-4 py-6 sm:px-7 lg:row-span-2 xl:row-span-1">
+          {!editable && (
+            <Alert tone="info" testId="locked-note">
+              {canEdit ? "This post can no longer be edited in its current state. Its content and history are kept." : `Your role (${client.role}) can view this post but not edit it.`}
+            </Alert>
+          )}
+          {msg && (
+            <Alert tone={msg.kind === "ok" ? "ok" : "error"}>
+              {msg.text}{" "}
+              {msg.kind === "conflict" && <AlertAction onClick={() => void load()}>Reload latest</AlertAction>}
+              {msg.fields && msg.fields.length > 0 && <ul className="mt-1 list-disc pl-4">{msg.fields.map((f) => <li key={f}>{f}</li>)}</ul>}
+            </Alert>
+          )}
+          <section>
             <div className="mb-2 flex items-baseline justify-between gap-3">
-              <h2 className="text-sm font-semibold">Caption and hashtags</h2>
-              <span className="text-xs text-zinc-500 tabular-nums">{[...text].length} characters · {hashtags} hashtags</span>
+              <h1 className="h2">Caption</h1>
+              <span className="hint tabular-nums">{[...text].length} characters · {hashtags} hashtags</span>
             </div>
             <textarea aria-label="Caption" rows={7} value={text} disabled={!editable} onChange={(e) => setText(e.target.value)}
-              placeholder="Write a caption. Add hashtags at the end." className="input w-full leading-6" />
+              placeholder="Write a caption. Add hashtags at the end." className="input w-full resize-y px-3.5 py-3 text-[15px] leading-6" />
           </section>
-          <MediaPanel clientId={client.client_id} draftId={draft.id} editable={editable} format={format} onFormat={setFormat}
-            items={items} setItems={setItems} />
+          <div>
+            <MediaPanel clientId={client.client_id} draftId={draft.id} editable={editable} format={format} onFormat={setFormat} items={items} setItems={setItems} />
+            <div data-testid="media-check" data-state={draft.media_check.state} className={`mt-3 flex gap-2 text-[13px] leading-[18px] ${check.cls}`}>
+              <Icon name={check.icon} className={`mt-px size-4 ${draft.media_check.state === "complete" ? "text-ok-ink" : ""}`} />
+              <div className="min-w-0">
+                {check.text}{draft.media_check.state === "complete" && (isRealServer() ? "." : " (local demo limits).")}
+                {[...draft.media_check.issues, ...draft.media_check.notes].map((i) => (
+                  <span key={i.code + (i.item ?? "")} className="block">{i.item ? `Item ${i.item}: ` : ""}{i.message} {i.suggestion}</span>
+                ))}
+              </div>
+            </div>
+          </div>
           <AudioPanel key={draft.id} clientId={client.client_id} draft={draft} editable={editable} unsaved={dirty} onSaved={(d) => {
             guard.current.bind({ clientId: client.client_id, draftId: d.id, revision: d.revision });
             setDraft(d);
             setFormat(d.format);
             setItems((prev) => mergeAfterSave(d, prev));
           }} />
-          <div data-testid="media-check" data-state={draft.media_check.state}
-            className={`rounded-lg border px-3 py-2 text-xs ${draft.media_check.state === "invalid" ? "border-red-200 bg-red-50 text-red-800" : draft.media_check.state === "incomplete" ? "border-amber-200 bg-amber-50 text-amber-900" : "border-zinc-200 bg-white text-zinc-600"}`}>
-            Saved revision: {CHECK_TEXT[draft.media_check.state]}{draft.media_check.state === "complete" && (isRealServer() ? "." : " (local demo limits).")}
-            {[...draft.media_check.issues, ...draft.media_check.notes].map((i) => (
-              <span key={i.code + (i.item ?? "")} className="block">{i.item ? `Item ${i.item}: ` : ""}{i.message} {i.suggestion}</span>
-            ))}
-          </div>
-          {editable && (
-            <div className="flex items-center gap-3">
-              <button disabled={saving} className="btn btn-primary">{saving ? "Saving…" : "Save changes"}</button>
-              <span className="text-xs text-zinc-500">{dirty ? "You have unsaved changes." : "All changes saved."}</span>
-            </div>
-          )}
-          {msg && (
-            <Alert tone={msg.kind === "ok" ? "ok" : "error"}>
-              {msg.text}{" "}
-              {msg.kind === "conflict" && <button type="button" onClick={() => void load()} className="font-semibold underline">Reload latest</button>}
-              {msg.fields && msg.fields.length > 0 && (
-                <ul className="mt-1 list-disc pl-5">{msg.fields.map((f) => <li key={f}>{f}</li>)}</ul>
-              )}
-            </Alert>
-          )}
         </form>
-        <div className="min-w-0 space-y-4">
-          <InstagramPreview clientId={client.client_id} handle={draft.destination?.handle ?? handle} format={format} items={items} caption={text} />
-          <SchedulePanel key={`${client.client_id}:${draft.id}`} draft={draft} client={client} unsaved={dirty} onChange={(d) => {
-            guard.current.bind({ clientId: client.client_id, draftId: d.id, revision: d.revision });
-            setDraft(d);
-          }} />
+        <div className="min-w-0 border-line bg-sunken px-4 py-6 max-lg:border-t sm:px-7 lg:border-l lg:px-5">
+          <div className="xl:sticky xl:top-34"><InstagramPreview clientId={client.client_id} handle={draft.destination?.handle ?? handle} format={format} items={items} caption={text} /></div>
+        </div>
+        <div className="min-w-0 border-line px-4 py-6 max-xl:border-t sm:px-7 lg:border-l lg:px-5">
+          <div className="xl:sticky xl:top-34">
+            <SchedulePanel key={`${client.client_id}:${draft.id}`} draft={draft} client={client} unsaved={dirty} suggestedDate={suggestedDate} onChange={(d) => {
+              guard.current.bind({ clientId: client.client_id, draftId: d.id, revision: d.revision });
+              setDraft(d);
+            }} />
+          </div>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

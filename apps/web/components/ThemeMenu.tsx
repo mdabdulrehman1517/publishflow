@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/ui";
 import type { ThemeChoice } from "@/lib/theme";
 import { usePrefs } from "@/lib/usePrefs";
+import { useDismiss } from "@/lib/useUi";
 
 export const THEMES: { value: ThemeChoice; label: string; icon: IconName; hint: string }[] = [
   { value: "light", label: "Light", icon: "sun", hint: "Always light" },
@@ -18,17 +19,10 @@ export default function ThemeMenu() {
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    box.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
-    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [open]);
-
+  useEffect(() => { if (open) box.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus(); }, [open]);
   const close = () => { setOpen(false); button.current?.focus(); };
+  useDismiss(open, box, (byKey) => (byKey ? close() : setOpen(false)));
   function keys(e: React.KeyboardEvent) {
-    if (e.key === "Escape") { e.preventDefault(); close(); return; }
     if (e.key === "Tab") { setOpen(false); return; }
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (!step) return;

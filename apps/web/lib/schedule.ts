@@ -86,7 +86,7 @@ export const pendingCommit = {
 
 export const OUTCOME_LABELS: Record<PreviewRow["outcome"], string> = {
   create: "Will be scheduled", unchanged: "Already scheduled (unchanged)", kept_cancelled: "Kept cancelled",
-  kept_edited: "Kept (edited in FlipOS)", error: "Needs a fix", not_selected: "Not selected",
+  kept_edited: "Kept (edited in PublishFlow)", error: "Needs a fix", not_selected: "Not selected",
 };
 
 export function describeWhen(v: { local_date: string; local_time: string; timezone: string; utc_offset: string; utc: string }): string {
@@ -154,6 +154,13 @@ export function inZone(iso: string | null, timeZone: string): string {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
+/** The same instant for reading: "Tue, Dec 22, 7:30 PM". */
+export function whenIn(iso: string | null, timeZone: string): string {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
+}
+
 const REASONS: Record<string, string> = {
   paused_global: "All dispatch is paused by an operator", paused_client: "Dispatch is paused for this client",
   paused_account: "Dispatch is paused for this account", missed_deadline: "Not handed off within the grace period",
@@ -169,6 +176,8 @@ const REASONS: Record<string, string> = {
   container_processing_timeout: "The media container never finished processing",
   sender_lost: "The sender stopped after the request may have left; checking by reads only",
   held_reconcile_exhausted: "Read-only checks are used up; a reconcile request is needed",
+  schema_not_at_head: "Waiting for a database update on this server",
+  broker_not_configured: "The message queue is not set up on this server",
   dispatch_disabled: "Starts after Instagram is set up",
   provider_disabled: "Publishing is not enabled on this server",
   live_publishing_disabled: "Real publishing is switched off on this server",

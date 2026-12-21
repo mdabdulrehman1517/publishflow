@@ -127,5 +127,5 @@ export function reasonMessage(code: string | null | undefined): string {
 
 export function expiryText(at: string | null, known: boolean): string {
   if (!known || !at) return "unknown (the provider did not say)";
-  return new Date(at).toLocaleString();
+  return new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }

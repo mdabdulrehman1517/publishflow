@@ -80,6 +80,8 @@
 @layer components {
   .h1 { @apply text-2xl leading-8 font-[650] tracking-[-0.02em]; }
   .h2 { @apply text-[15px] leading-6 font-[650] tracking-[-0.005em]; }
+  /* One left edge for every page, however wide its content is. */
+  .page { @apply w-full max-w-[100rem] px-4 pt-6 pb-16 sm:px-7 sm:pt-7; }
   .panel { @apply rounded-2xl border border-line bg-surface; }
 
   .btn { @apply inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[10px] border border-line-strong bg-raised px-3.5 py-1.5 text-sm font-semibold whitespace-nowrap text-ink transition-colors duration-150 hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11; }
@@ -111,8 +113,8 @@
   .tabs > button[aria-pressed="true"] { @apply border-brand text-brand-ink; }
 
   /* Name of an icon-only control, on hover and keyboard focus. The accessible name is in the markup. */
-  .tip { @apply pointer-events-none absolute z-50 rounded-lg bg-[#1c1a24] px-2 py-1 text-xs font-semibold whitespace-nowrap text-white opacity-0 transition-opacity duration-150; }
-  :is(:hover, :focus-visible) > .tip { @apply opacity-100 delay-300; }
+  .tip { @apply pointer-events-none absolute z-50 rounded-lg bg-[#1c1a24] px-2 py-1 text-xs font-semibold whitespace-nowrap text-white; display: none; }
+  @media (hover: hover) { :is(:hover, :focus-visible) > .tip { display: block; animation: tip 150ms 350ms both; } }
 
   .progress { @apply relative block h-1.5 w-full overflow-hidden rounded-full bg-skeleton; }
   .progress > span { @apply absolute inset-y-0 left-0 rounded-full bg-brand transition-[width] duration-200; }
@@ -136,6 +138,7 @@ dialog.modal { @apply m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border bor
 dialog.modal[open] { animation: modal 160ms var(--ease-out); }
 dialog.nav { @apply m-0 h-dvh max-h-none w-[17.5rem] max-w-[86vw] bg-shell p-0 shadow-pop; }
 dialog.nav[open] { animation: navin 200ms var(--ease-out); }
+@keyframes tip { from { opacity: 0; } }
 @keyframes drawer { from { transform: translateX(32px); opacity: 0; } }
 @keyframes navin { from { transform: translateX(-32px); opacity: 0; } }
 @keyframes modal { from { transform: translateY(8px); opacity: 0; } }
@@ -143,6 +146,8 @@ dialog.nav[open] { animation: navin 200ms var(--ease-out); }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+/* The full sidebar already shows these names. */
+html:not([data-nav="rail"]) .tip.rail-only { display: none !important; }
 @media (forced-colors: active) {
   .seg > button[aria-pressed="true"], .tabs > button[aria-pressed="true"] { border-color: Highlight; }
 }

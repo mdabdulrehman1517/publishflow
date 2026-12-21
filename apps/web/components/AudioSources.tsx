@@ -13,10 +13,10 @@ export function Slider({ label, value, onChange, disabled }: {
   label: string; value: number; onChange: (n: number) => void; disabled?: boolean;
 }) {
   return (
-    <label className="block text-sm">
-      <span className="flex justify-between text-zinc-600"><span>{label}</span><span className="tabular-nums">{value}%</span></span>
+    <label className="block">
+      <span className="flex justify-between text-[13px] font-semibold"><span>{label}</span><span className="font-medium text-muted tabular-nums">{value}%</span></span>
       <input type="range" min={0} max={100} value={value} disabled={disabled} aria-label={label}
-        onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-brand-600" />
+        onChange={(e) => onChange(Number(e.target.value))} className="mt-1 w-full" />
     </label>
   );
 }
@@ -91,7 +91,7 @@ export function UploadTrack({ base, caps, onAdded }: {
   }
 
   return (
-    <div className="space-y-3 text-sm" data-testid="audio-upload">
+    <div className="space-y-4" data-testid="audio-upload">
       <label className="field">Music file (MP3, WAV or M4A, up to {formatBytes(caps.max_bytes)} and {seconds(caps.max_duration_ms)} long)
         <input type="file" accept=".mp3,.wav,.m4a" className="input" data-testid="audio-file" onChange={(e) => {
           const f = e.target.files?.[0] ?? null;
@@ -115,21 +115,21 @@ export function UploadTrack({ base, caps, onAdded }: {
         <label className="field">Licence reference (optional)
           <input className="input" maxLength={500} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></label>
       </div>
-      <label className="flex items-start gap-2">
-        <input type="checkbox" className="mt-0.5 accent-brand-600" checked={rights} onChange={(e) => setRights(e.target.checked)} data-testid="audio-rights" />
+      <label className="flex items-start gap-2.5">
+        <input type="checkbox" className="mt-0.5" checked={rights} onChange={(e) => setRights(e.target.checked)} data-testid="audio-rights" />
         <span>I confirm the company has the rights to use this music commercially on social media. Music saved from Instagram or a streaming service is not allowed.</span>
       </label>
       <div className="flex items-center gap-3">
         <button type="button" className="btn btn-primary" data-testid="audio-add" onClick={() => void add()}
           disabled={!file || !form.title.trim() || !form.basis || !rights || !!step}><Icon name="upload" />Add to library</button>
-        {step && <span role="status" className="text-zinc-600">{step}</span>}
+        {step && <span role="status" className="text-muted">{step}</span>}
       </div>
       {error && <Alert tone="error">{error}</Alert>}
     </div>
   );
 }
 
-const NOTE = "rounded-lg bg-zinc-50 p-3 text-sm text-zinc-700";
+const NOTE = "rounded-xl bg-sunken p-3 text-muted";
 
 export function InstagramAudioSearch({ base, caps, reel, onPick }: {
   base: string; caps: AudioCapabilities; reel: boolean; onPick: (a: InstagramAudio, music: number, video: number) => Promise<void>;
@@ -162,7 +162,7 @@ export function InstagramAudioSearch({ base, caps, reel, onPick }: {
   }
 
   return (
-    <div className="space-y-3 text-sm">
+    <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
         <select aria-label="Audio type" className="input" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
           <option value="music">Music</option>
@@ -173,20 +173,20 @@ export function InstagramAudioSearch({ base, caps, reel, onPick }: {
         <button type="button" className="btn" disabled={busy} onClick={() => void search()}>{busy ? "Searching…" : "Search"}</button>
       </div>
       {error && <Alert tone="error">{error}</Alert>}
-      {items?.length === 0 && <p className="text-zinc-600">Instagram returned no matching audio.</p>}
+      {items?.length === 0 && <p className="text-muted">Instagram returned no matching audio.</p>}
       {items && items.length > 0 && (
         <ul className="max-h-64 space-y-2 overflow-y-auto">
           {items.map((a) => {
             const on = picked?.audio_id === a.audio_id;
             return (
-              <li key={a.audio_id} className="rounded-lg border border-zinc-200 p-2.5">
+              <li key={a.audio_id} className="rounded-xl border border-line p-2.5">
                 <label className="flex items-center gap-2">
-                  <input type="radio" name="ig-audio" className="accent-brand-600" checked={on} onChange={() => setPicked(a)} />
-                  <span className="min-w-0 flex-1 truncate"><strong className="font-medium">{a.title ?? "Untitled"}</strong>
+                  <input type="radio" name="ig-audio" checked={on} onChange={() => setPicked(a)} />
+                  <span className="min-w-0 flex-1 truncate"><strong className="font-semibold">{a.title ?? "Untitled"}</strong>
                     {a.artist ? ` · ${a.artist}` : ""}{a.duration_ms ? ` · ${seconds(a.duration_ms)}` : ""}</span>
                 </label>
                 {on && (a.preview_url ? <audio controls preload="none" className="mt-2 w-full" src={a.preview_url} />
-                  : <p className="mt-1 text-xs text-zinc-500">Instagram offers no preview for this audio.</p>)}
+                  : <p className="mt-1 text-xs text-subtle">Instagram offers no preview for this audio.</p>)}
               </li>
             );
           })}
@@ -199,7 +199,7 @@ export function InstagramAudioSearch({ base, caps, reel, onPick }: {
           <button type="button" className="btn btn-primary" onClick={() => void onPick(picked, vol.music, vol.video)}>Use this audio</button>
         </>
       )}
-      <ul className="list-disc pl-5 text-xs text-zinc-500">{caps.instagram_limitations.map((l) => <li key={l}>{l}</li>)}</ul>
+      <ul className="list-disc pl-5 text-xs text-subtle">{caps.instagram_limitations.map((l) => <li key={l}>{l}</li>)}</ul>
     </div>
   );
 }

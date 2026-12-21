@@ -129,13 +129,16 @@ export function PostThumb({ clientId, post, className = "size-10 rounded-lg", wo
   );
 }
 
-export function EmptyState({ icon, title, children, action, testId }: {
+export function EmptyState({ icon, title, children, action, testId, heading = false }: {
   icon: IconName; title: string; children?: React.ReactNode; action?: React.ReactNode; testId?: string;
+  /** The message is the whole page, so its title is the page heading. */
+  heading?: boolean;
 }) {
+  const Title = heading ? "h1" : "p";
   return (
     <div className="flex flex-col items-center px-6 py-12 text-center" data-testid={testId}>
       <span className="flex size-11 items-center justify-center rounded-xl border border-line bg-sunken text-muted"><Icon name={icon} className="size-5" /></span>
-      <p className="mt-4 text-[15px] font-[650]">{title}</p>
+      <Title className="mt-4 text-[15px] font-[650]">{title}</Title>
       {children && <p className="mt-1 max-w-sm text-muted">{children}</p>}
       {action && <div className="mt-5 flex flex-wrap justify-center gap-2">{action}</div>}
     </div>

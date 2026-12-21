@@ -56,7 +56,7 @@ function ClientSwitcher({ session, client, switching, onSelect }: {
   );
 }
 
-const RAIL_TIP = "tip top-1/2 left-full ml-2 hidden -translate-y-1/2 rail:block";
+const RAIL_TIP = "tip rail-only top-1/2 left-full ml-2 -translate-y-1/2";
 
 function Sidebar({ session, client, active, switching, onSelect, onSignOut, close }: {
   session: Session; client: Membership; active?: NavItem; switching: boolean; onSelect: (id: string) => void; onSignOut: () => void;

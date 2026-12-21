@@ -55,6 +55,23 @@ export function groupCounts(counts: Record<string, number>) {
   return out;
 }
 
+/** Server counts in plain words. Several internal states can share one label; those are added together. */
+export function labelledCounts(counts: Record<string, number>): [label: string, n: number][] {
+  const out = new Map<string, number>();
+  for (const [status, n] of Object.entries(counts)) if (n > 0) out.set(statusInfo(status).label, (out.get(statusInfo(status).label) ?? 0) + n);
+  return [...out];
+}
+
+/** What to call a post in a list. */
+export const postTitle = (d: Pick<Draft, "caption" | "format">): string =>
+  d.caption || (d.format === "STORY" ? "Story without a caption" : "(no caption)");
+
+/** Case-insensitive match of every word against the caption, import reference and file names. */
+export function matchesText(d: Pick<Draft, "caption" | "external_id" | "media">, query: string): boolean {
+  const hay = [d.caption, d.external_id ?? "", ...d.media.map((m) => m.display_filename ?? "")].join(" ").toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+}
+
 /** The server lists allowed actions per post; the status list is only a fallback for older responses. */
 export const isEditable = (d: Draft): boolean =>
   d.dispatch ? d.dispatch.allowed.includes("edit") : ["DRAFT", "PENDING", "AWAITING_APPROVAL"].includes(d.status);
@@ -82,10 +99,23 @@ export function monthGrid(month: string): string[][] {
     Array.from({ length: 7 }, (_, i) => new Date(Date.UTC(y, m - 1, 1 - lead + w * 7 + i)).toISOString().slice(0, 10)));
 }
 
+/** Calendar arithmetic on YYYY-MM-DD, no zones. */
+export const addDays = (date: string, n: number): string =>
+  new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+export const isDate = (s: string | null | undefined): s is string =>
+  !!s && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && addDays(s, 0) === s;
+export const isMonth = (s: string | null | undefined): s is string => !!s && isDate(`${s}-01`);
+/** The Monday-first week that contains the date. */
+export const weekOf = (date: string): string[] => {
+  const lead = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
+  return Array.from({ length: 7 }, (_, i) => addDays(date, i - lead));
+};
+
 const fmt = (iso: string, o: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("en-US", { ...o, timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
 export const monthLabel = (month: string) => fmt(`${month}-01`, { month: "long", year: "numeric" });
 export const dayLabel = (date: string) => fmt(date, { weekday: "short", month: "short", day: "numeric" });
+export const weekdayLabel = (date: string) => fmt(date, { weekday: "short" });
 export const longDayLabel = (date: string) => fmt(date, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 
 /** "18:30" -> "6:30 PM" */
@@ -135,7 +165,9 @@ export function dispatcherHealth(st: DispatchStatus) {
   const parts = Object.keys(COMPONENT_LABELS).map((name) => {
     const beats = st.components.filter((c) => c.component === name && c.age_s != null);
     const best = beats.sort((a, b) => a.age_s! - b.age_s!)[0];
-    return { name, age: best?.age_s ?? null, ok: best?.state === "running" && best.age_s! <= FRESH_S };
+    // A process that is up but waiting says why ("idle:<reason>").
+    const reason = best?.state.startsWith("idle:") ? best.state.slice(5) : null;
+    return { name, reason, age: best?.age_s ?? null, ok: best?.state === "running" && best.age_s! <= FRESH_S };
   });
   const paused = st.pauses.length > 0;
   // The API is never given the broker URL, so it always reports broker_not_configured about ITSELF. The

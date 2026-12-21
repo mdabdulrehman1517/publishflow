@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InstagramAudioSearch, Seconds, Slider, UploadTrack } from "@/components/AudioSources";
-import { Alert } from "@/components/ui";
+import { Alert, Icon, IconButton, Progress, Tag } from "@/components/ui";
 import { api, errorText, type Draft } from "@/lib/api";
 import {
   mixBody, mixProblem, seconds, type AudioCapabilities, type AudioRender, type AudioTrack, type MixSettings,
@@ -32,6 +32,7 @@ export default function AudioPanel({ clientId, draft, editable, unsaved, onSaved
   const [mix, setMix] = useState<MixSettings>(START);
   const [asReel, setAsReel] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const alive = useRef(true);
   const base = `/clients/${clientId}`;
   const mine = `${base}/drafts/${draft.id}/audio-renders`;
@@ -115,51 +116,55 @@ export default function AudioPanel({ clientId, draft, editable, unsaved, onSaved
     return `${t.title} was removed from the library. Finished posts keep their sound.`;
   }, "Could not remove the track.");
 
-  if (!caps && !error) return <section className="card p-5" data-testid="audio-panel"><div className="skeleton h-16" /></section>;
+  if (!caps && !error) return <section data-testid="audio-panel"><div className="skeleton h-14" /></section>;
   return (
-    <section className="card p-5" aria-labelledby="audio-h" data-testid="audio-panel">
+    <section aria-labelledby="audio-h" data-testid="audio-panel">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 id="audio-h" className="flex-1 text-sm font-semibold">Audio</h2>
-        <span className="pill bg-zinc-100 text-zinc-700" data-testid="audio-mode">
+        <h2 id="audio-h" className="h2">Audio</h2>
+        <Tag tone="neutral" data-testid="audio-mode">
           {audio?.mode === "mixed" ? "Mixed audio" : audio?.mode === "instagram" ? `Instagram audio: ${audio.title ?? "selected"}` : "Original audio"}
-        </span>
+        </Tag>
+        <span className="flex-1" />
         {audio && audio.mode !== "original" && editable && (
           <button type="button" disabled={locked || (audio.mode === "mixed" && !used)} onClick={() => void original()}
             className="btn btn-sm" data-testid="audio-original">Use original audio</button>
         )}
+        {source && editable && caps && (
+          <button type="button" className="btn btn-sm" aria-expanded={open} aria-controls="audio-options" onClick={() => setOpen(!open)} data-testid="audio-open">
+            <Icon name="music" />{open ? "Hide options" : "Add or change music"}</button>
+        )}
       </div>
 
       {!source && (
-        <p className="mt-2 text-sm text-zinc-600">
+        <p className="mt-2 text-muted">
           {draft.media.length === 0 ? "Add one video or image and save, then choose its audio here."
             : "Music can be added to a post with one video or one image. Carousels keep the sound of their videos."}
         </p>
       )}
-      {source && unsaved && editable && <p className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Save your changes first, then choose the audio.</p>}
+      {source && open && unsaved && editable && <p className="mt-3 rounded-xl bg-warn-soft p-3 text-warn-ink">Save your changes first, then choose the audio.</p>}
 
-      {source && editable && caps && (
-        <fieldset disabled={locked} className="mt-3 min-w-0 space-y-4">
-          <div role="group" aria-label="Music source" className="flex flex-wrap gap-1">
+      {open && source && editable && caps && (
+        <fieldset id="audio-options" disabled={locked} className="mt-3 min-w-0 space-y-5 rounded-2xl border border-line p-4">
+          <div role="group" aria-label="Music source" className="tabs border-b border-line">
             {TABS.map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)} data-testid={`audio-tab-${id}`}
-                className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tab === id ? "bg-brand-50 text-brand-700" : "text-zinc-600 hover:bg-zinc-100"}`}>{label}</button>
+              <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)} data-testid={`audio-tab-${id}`}>{label}</button>
             ))}
           </div>
 
-          {tab === "library" && tracks.length === 0 && <p className="text-sm text-zinc-600">No music yet. Upload a file your company may use.</p>}
+          {tab === "library" && tracks.length === 0 && <p className="text-muted">No music yet. Upload a file your company may use.</p>}
           {tab === "library" && tracks.length > 0 && (
-            <ul className="max-h-64 space-y-2 overflow-y-auto" data-testid="audio-tracks">
+            <ul className="-mx-1 max-h-72 space-y-1.5 overflow-y-auto px-1" data-testid="audio-tracks">
               {tracks.map((t) => {
                 const on = mix.track?.id === t.id;
                 return (
-                  <li key={t.id} className={`rounded-lg border p-2.5 ${on ? "border-brand-500 bg-brand-50" : "border-zinc-200"}`}>
-                    <div className="flex items-center gap-2 text-sm">
+                  <li key={t.id} className={`rounded-xl border p-2.5 ${on ? "border-brand bg-selected" : "border-line"}`}>
+                    <div className="flex items-center gap-2">
                       <label className="flex min-w-0 flex-1 items-center gap-2">
-                        <input type="radio" name="track" className="accent-brand-600" checked={on} onChange={() => set(wholeTrack(t))} />
+                        <input type="radio" name="track" checked={on} onChange={() => set(wholeTrack(t))} />
                         <span className="min-w-0"><span className="block truncate font-medium">{t.title}</span>
-                          <span className="block truncate text-xs text-zinc-500">{t.artist ? `${t.artist} · ` : ""}{seconds(t.duration_ms)} · {t.rights_basis.replace("_", " ")}</span></span>
+                          <span className="block truncate text-xs text-subtle">{t.artist ? `${t.artist} · ` : ""}{seconds(t.duration_ms)} · {t.rights_basis.replace("_", " ")}</span></span>
                       </label>
-                      <button type="button" className="text-xs underline" aria-label={`Remove ${t.title}`} onClick={() => void archive(t)}>Remove</button>
+                      <IconButton icon="trash" label={`Remove ${t.title}`} tip={null} className="btn-ghost btn-sm" onClick={() => void archive(t)} />
                     </div>
                     {on && <audio controls preload="metadata" className="mt-2 w-full" src={`/api${base}/assets/${t.asset_id}/preview`} aria-label={`Preview ${t.title}`} />}
                   </li>
@@ -183,7 +188,7 @@ export default function AudioPanel({ clientId, draft, editable, unsaved, onSaved
           )}
 
           {tab !== "instagram" && (
-            <div className="space-y-3 border-t border-zinc-100 pt-4">
+            <div className="space-y-4 border-t border-line pt-4">
               {mix.track && (
                 <>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -198,14 +203,14 @@ export default function AudioPanel({ clientId, draft, editable, unsaved, onSaved
               {source.kind === "VIDEO" ? (
                 <>
                   <Slider label="Original audio volume" value={mix.mute ? 0 : mix.original} disabled={mix.mute} onChange={(o) => set({ original: o })} />
-                  <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" className="accent-brand-600" checked={mix.mute} onChange={(e) => set({ mute: e.target.checked })} />Mute the original audio
+                  <label className="flex items-center gap-2.5">
+                    <input type="checkbox" checked={mix.mute} onChange={(e) => set({ mute: e.target.checked })} />Mute the original audio
                   </label>
                 </>
               ) : (
-                <div className="space-y-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                <div className="space-y-3 rounded-xl bg-sunken p-3">
                   <label className="flex items-start gap-2">
-                    <input type="checkbox" className="mt-0.5 accent-brand-600" checked={asReel} onChange={(e) => setAsReel(e.target.checked)} data-testid="image-reel-confirm" />
+                    <input type="checkbox" className="mt-0.5" checked={asReel} onChange={(e) => setAsReel(e.target.checked)} data-testid="image-reel-confirm" />
                     <span>Create a Reel from this image. The image and the music become a vertical video, and the post becomes a Reel.</span>
                   </label>
                   {asReel && <Seconds label="Reel length (s)" value={mix.imageSeconds} max={caps.image_reel_max_ms / 1000} onChange={(imageSeconds) => set({ imageSeconds })} />}
@@ -216,7 +221,7 @@ export default function AudioPanel({ clientId, draft, editable, unsaved, onSaved
                   disabled={!!problem || working || (source.kind === "IMAGE" && !asReel)}>
                   {working ? "Creating…" : "Create preview"}
                 </button>
-                <span className="text-xs text-zinc-500">{problem ?? "The post changes only when you choose “Use this version”."}</span>
+                <span className="text-xs text-subtle">{problem ?? "The post changes only when you choose “Use this version”."}</span>
               </div>
             </div>
           )}
@@ -224,16 +229,16 @@ export default function AudioPanel({ clientId, draft, editable, unsaved, onSaved
       )}
 
       {source && shown.map((r) => (
-        <div key={r.id} className="mt-3 rounded-lg border border-zinc-200 p-3 text-sm" data-testid="audio-render" data-status={r.status}>
-          <p className={r.status === "FAILED" ? "text-red-700" : "font-medium"}>
+        <div key={r.id} className="mt-3 rounded-xl border border-line p-3" data-testid="audio-render" data-status={r.status}>
+          <p className={r.status === "FAILED" ? "text-bad-ink" : "font-semibold"}>
             {r.status === "DONE" ? "New version ready"
               : r.status === "FAILED" ? r.error_message ?? "The version could not be created. Try again."
                 : r.status === "QUEUED" ? "Waiting for the media worker…" : "Creating the video with the selected audio…"}
           </p>
-          {(r.status === "QUEUED" || r.status === "RUNNING") && <progress className="mt-2 w-full" aria-label="Creating the new version" />}
+          {(r.status === "QUEUED" || r.status === "RUNNING") && <span className="mt-2.5 block"><Progress label="Creating the new version" /></span>}
           {r.status === "DONE" && r.output_asset_id && (
             <>
-              <video controls playsInline preload="metadata" className="mt-2 max-h-80 w-full rounded-lg bg-black"
+              <video controls playsInline preload="metadata" className="mt-2 max-h-80 w-full rounded-xl bg-black"
                 src={`/api${base}/assets/${r.output_asset_id}/preview`} data-testid="audio-render-preview" />
               {editable && <button type="button" disabled={locked} onClick={() => void use(r)} className="btn btn-primary mt-2" data-testid="audio-use">Use this version</button>}
             </>

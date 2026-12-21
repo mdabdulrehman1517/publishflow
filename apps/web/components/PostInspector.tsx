@@ -4,19 +4,20 @@
 // (the only way to change a time from the calendar, so version checks and confirmation always apply).
 
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import SchedulePanel from "@/components/SchedulePanel";
-import { formatLabel, Icon, PostThumb, StatusPill } from "@/components/ui";
+import { formatLabel, Icon, IconButton, PostThumb, StatusPill } from "@/components/ui";
 import type { Draft, Membership } from "@/lib/api";
-import { isEditable, longDayLabel, timeLabel } from "@/lib/posts";
+import { isEditable, longDayLabel, postTitle, timeLabel } from "@/lib/posts";
 
 export type Selection = { day: string } | { post: Draft };
 
-export default function PostInspector({ selection, dayPosts, client, onSelect, onChange, onClose }: {
-  selection: Selection; dayPosts: Draft[]; client: Membership;
+export default function PostInspector({ selection, dayPosts, client, canAdd = false, onSelect, onChange, onClose }: {
+  selection: Selection; dayPosts: Draft[]; client: Membership; canAdd?: boolean;
   onSelect: (s: Selection) => void; onChange: (d: Draft) => void; onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [from, setFrom] = useState<string | null>("day" in selection ? selection.day : null);  // where "Back" goes
   useEffect(() => { if (!ref.current?.open) ref.current?.showModal(); }, []);
   const post = "post" in selection ? selection.post : null;
   const shown = post?.schedule?.display ?? post?.schedule;
@@ -25,50 +26,55 @@ export default function PostInspector({ selection, dayPosts, client, onSelect, o
     <dialog ref={ref} className="drawer" data-testid="post-inspector" aria-label={post ? "Post details" : "Posts on this day"} onClose={onClose}
       onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
       <div className="flex min-h-full flex-col">
-        <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-zinc-200 bg-white px-5 py-4">
-          <h2 className="min-w-0 flex-1 text-base font-semibold">
-            {post ? (shown ? `${longDayLabel(shown.local_date)}, ${timeLabel(shown.local_time)}` : "Not scheduled")
+        <div className="sticky top-0 z-10 flex min-h-14 items-center gap-2 border-b border-line bg-surface py-2 pr-3 pl-5">
+          {post && from && <IconButton icon="left" label="Back to the day" tip={null} className="btn-ghost -ml-3" onClick={() => onSelect({ day: from })} />}
+          <h2 className="min-w-0 flex-1 text-base leading-6 font-[650]">
+            {post ? (shown ? <>{longDayLabel(shown.local_date)}<span className="block text-[13px] leading-[18px] font-medium text-muted">{timeLabel(shown.local_time)} · {shown.timezone.replaceAll("_", " ")}</span></> : "Not scheduled")
               : longDayLabel((selection as { day: string }).day)}
           </h2>
-          <button className="btn btn-sm" onClick={() => ref.current?.close()} aria-label="Close"><Icon name="close" /></button>
+          <IconButton icon="close" label="Close" tip={null} className="btn-ghost" onClick={() => ref.current?.close()} />
         </div>
         {post ? (
-          <div className="space-y-4 p-5">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill status={post.status} />
-              <span className="text-xs text-zinc-500">{formatLabel(post)}{shown ? ` · ${shown.timezone}` : ""}</span>
-              {post.external_id && <span className="font-mono text-xs text-zinc-500">{post.external_id}</span>}
-            </div>
+          <div className="space-y-5 p-5">
             {post.media.length > 0 && (
-              <div className="flex gap-2 overflow-x-auto pb-1">
+              <div className="-mx-5 flex snap-x gap-2 overflow-x-auto px-5">
                 {post.media.map((m) => (
                   <PostThumb key={m.position} clientId={client.client_id} post={{ format: null, media: [m] }}
-                    className={post.media.length === 1 ? "h-64 w-64 rounded-xl" : "h-44 w-44 rounded-xl"} />
+                    className={`snap-center rounded-xl ${post.media.length === 1 ? "aspect-[4/3] w-full" : "size-52"}`} />
                 ))}
               </div>
             )}
-            <p className="text-sm leading-6 break-words whitespace-pre-wrap" data-testid="inspector-caption">{post.caption || "(no caption)"}</p>
-            <Link href={`/drafts/${post.id}`} className="btn w-full" data-testid="inspector-open">
-              {isEditable(post) ? "Edit in composer" : "View in composer"}<Icon name="right" />
-            </Link>
-            <SchedulePanel key={post.id} draft={post} client={client} onChange={onChange} />
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                <StatusPill status={post.status} /><span>{formatLabel(post)}</span>
+                {post.external_id && <span title="Import reference">{post.external_id}</span>}
+              </div>
+              <p className="mt-3 leading-[22px] break-words whitespace-pre-wrap" data-testid="inspector-caption">{postTitle(post)}</p>
+            </div>
+            <Link href={`/drafts/${post.id}`} className="btn w-full" data-testid="inspector-open">{isEditable(post) ? "Edit post" : "View post"}<Icon name="right" /></Link>
+            <div className="border-t border-line pt-5"><SchedulePanel key={post.id} draft={post} client={client} onChange={onChange} /></div>
           </div>
         ) : (
-          <ul className="divide-y divide-zinc-100">
-            {dayPosts.map((d) => (
-              <li key={d.id}>
-                <button className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-zinc-50" onClick={() => onSelect({ post: d })}>
-                  <PostThumb clientId={client.client_id} post={d} className="h-11 w-11 rounded-lg" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{d.caption || "(no caption)"}</span>
-                    <span className="text-xs text-zinc-500">{timeLabel(d.schedule!.display!.local_time)} · {formatLabel(d)}</span>
-                  </span>
-                  <StatusPill status={d.status} />
-                </button>
-              </li>
-            ))}
-            {dayPosts.length === 0 && <li className="p-5 text-sm text-zinc-500">No posts match this filter on this day.</li>}
-          </ul>
+          <div className="p-3">
+            <ul>
+              {dayPosts.map((d) => (
+                <li key={d.id}>
+                  <button type="button" className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors duration-150 hover:bg-hover"
+                    onClick={() => { setFrom((selection as { day: string }).day); onSelect({ post: d }); }}>
+                    <PostThumb clientId={client.client_id} post={d} className="size-14 rounded-[10px]" />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-[650] tabular-nums">{timeLabel(d.schedule!.display!.local_time)}</span>
+                      <span className="block truncate">{postTitle(d)}</span>
+                      <span className="block text-xs leading-4 text-subtle">{formatLabel(d)}</span>
+                    </span>
+                    <StatusPill status={d.status} />
+                  </button>
+                </li>
+              ))}
+              {dayPosts.length === 0 && <li className="p-2 text-muted">No posts match this filter on this day.</li>}
+            </ul>
+            {canAdd && <Link href={`/drafts?compose=1&date=${(selection as { day: string }).day}`} className="btn mt-3 w-full"><Icon name="plus" />Create a post for this day</Link>}
+          </div>
         )}
       </div>
     </dialog>
