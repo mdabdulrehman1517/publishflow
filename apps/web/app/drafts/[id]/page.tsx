@@ -166,7 +166,7 @@ function Editor() {
           <section>
             <div className="mb-2 flex items-baseline justify-between gap-3">
               <h1 className="h2">Caption</h1>
-              <span className="hint tabular-nums">{[...text].length} characters · {hashtags} hashtags</span>
+              <span className="hint tabular-nums">{[...text].length} characters · {hashtags} {hashtags === 1 ? "hashtag" : "hashtags"}</span>
             </div>
             <textarea aria-label="Caption" rows={7} value={text} disabled={!editable} onChange={(e) => setText(e.target.value)}
               placeholder="Write a caption. Add hashtags at the end." className="input w-full resize-y px-3.5 py-3 text-[15px] leading-6" />

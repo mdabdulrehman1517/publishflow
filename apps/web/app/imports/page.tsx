@@ -85,7 +85,7 @@ function Row({ clientId, r, edit, onEdit }: { clientId: string; r: PreviewRow; e
         <div className="min-w-0">
           <p className="line-clamp-2 break-words">{r.caption || <span className="text-subtle">(no caption)</span>}</p>
           <p className="mt-0.5 text-xs leading-[18px] break-words text-subtle">{r.format} · {r.media.map((m) => `${m.position}. ${m.name}`).join(", ")}</p>
-          <p className="text-xs leading-[18px] break-words text-subtle">{r.external_id} · {r.caption_stats.characters} characters · {r.caption_stats.hashtags} hashtags</p>
+          <p className="text-xs leading-[18px] break-words text-subtle">{r.external_id} · {r.caption_stats.characters} characters · {r.caption_stats.hashtags} {r.caption_stats.hashtags === 1 ? "hashtag" : "hashtags"}</p>
         </div>
       </div>
       <div className="max-lg:col-start-2">

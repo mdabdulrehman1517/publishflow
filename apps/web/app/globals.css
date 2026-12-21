@@ -98,7 +98,7 @@
   .field { @apply flex min-w-0 flex-col gap-1.5 text-[13px] font-semibold text-ink; }
   .hint { @apply text-xs leading-4 text-subtle; }
 
-  .pill { @apply inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs leading-[18px] font-semibold whitespace-nowrap; }
+  .pill { @apply inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-xs leading-[18px] font-semibold whitespace-nowrap; }
   .link { @apply font-semibold text-brand-ink underline-offset-2 hover:underline; }
   .skeleton { @apply animate-shimmer rounded-[10px] bg-skeleton; }
 

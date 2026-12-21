@@ -53,6 +53,11 @@ export default function SchedulePanel({ draft, client, onChange, unsaved = false
   const scheduled = draft.dispatch ? draft.dispatch.allowed.includes("change_time")
     : draft.status === "PENDING" || draft.status === "AWAITING_APPROVAL";
 
+  // The server compares connection generations: the same account connected again is a new destination to confirm.
+  const destinationNote = !draft.destination || draft.destination.current ? ""
+    : conn && conn.username === draft.destination.handle ? (scheduled ? ". The account was connected again since: reschedule to confirm it." : "")
+    : ", no longer connected";
+
   async function run(path: string, body: unknown, done: string) {
     const mine = epoch.current;
     setBusy(true);
@@ -100,7 +105,7 @@ export default function SchedulePanel({ draft, client, onChange, unsaved = false
         <div className="mt-3" data-testid="saved-schedule">
           <p className="text-lg leading-7 font-[650] tracking-[-0.01em] tabular-nums">{dayLabel(draft.schedule.local_date)}, {timeLabel(draft.schedule.local_time)}</p>
           <p className="text-[13px] leading-[18px] text-muted" title={describeWhen(draft.schedule)}>
-            {draft.schedule.timezone.replaceAll("_", " ")} (UTC{draft.schedule.utc_offset}){draft.destination && <> · to <strong className="font-semibold text-ink">@{draft.destination.handle ?? "unknown"}</strong>{draft.destination.current ? "" : ", no longer connected"}</>}
+            {draft.schedule.timezone.replaceAll("_", " ")} (UTC{draft.schedule.utc_offset}){draft.destination && <> · to <strong className="font-semibold text-ink">@{draft.destination.handle ?? "unknown"}</strong>{destinationNote}</>}
           </p>
         </div>
       ) : (

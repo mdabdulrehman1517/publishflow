@@ -57,7 +57,7 @@ function Banner({ clientId, post, onOpen }: PostProps) {
   return (
     <button type="button" onClick={onOpen} {...attrs(post)} className="group/post block w-full rounded-[10px] text-left">
       <span className="relative block">
-        <PostThumb clientId={clientId} post={post} className="h-[76px] w-full rounded-[10px] transition-[filter] duration-150 group-hover/post:brightness-95" />
+        <PostThumb clientId={clientId} post={post} className="aspect-[2/1] w-full rounded-[10px] [&_img]:object-top transition-[filter] duration-150 group-hover/post:brightness-95" />
         <span className="absolute bottom-1.5 left-1.5 rounded-md bg-[#15131c]/85 px-1.5 text-xs leading-5 font-semibold text-white tabular-nums">{timeOf(post)}</span>
       </span>
       <span className="mt-1.5 flex items-center gap-1.5 text-xs leading-4 text-muted"><Mark status={post.status} /><span className="truncate">{postTitle(post)}</span></span>
@@ -72,7 +72,7 @@ function Card({ clientId, post, onOpen }: PostProps) {
       <PostThumb clientId={clientId} post={post} words={post.caption} className="aspect-square w-full rounded-xl transition-[filter] duration-150 group-hover/post:brightness-95" />
       <span className="mt-2 block text-[13px] leading-[18px] font-[650] tabular-nums">{timeOf(post)}</span>
       <span className="mt-0.5 line-clamp-2 text-xs leading-4 text-muted">{postTitle(post)}</span>
-      <span className="mt-1.5 block"><StatusPill status={post.status} /></span>
+      <span className="mt-1.5 block [&_.pill]:whitespace-normal"><StatusPill status={post.status} /></span>
     </button>
   );
 }

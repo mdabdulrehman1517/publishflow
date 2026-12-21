@@ -268,7 +268,8 @@ try {
     await page.goto(`${BASE}/dashboard`);
     await page.locator(id("stat-total")).waitFor();
     await shot("mobile");
-    await page.click('button:has-text("Sign out")');
+    await page.click(id("open-nav"));
+    await page.click(`${id("nav-drawer")} button:has-text("Sign out")`);
     await page.waitForURL("**/login");
   });
 

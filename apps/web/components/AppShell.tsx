@@ -258,7 +258,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <ModeChip session={session} />
             <ThemeMenu />
-            <button type="button" onClick={() => void logout()} className="btn btn-icon btn-ghost lg:hidden"><Icon name="signout" className="size-[18px]" /><span className="sr-only">Sign out</span></button>
+            {/* On a phone the title needs this room; the navigation drawer has the same button. */}
+            <button type="button" onClick={() => void logout()} className="btn btn-icon btn-ghost max-sm:hidden lg:hidden"><Icon name="signout" className="size-[18px]" /><span className="sr-only">Sign out</span></button>
             {canCreate && !composing && (
               <Link href="/drafts?compose=1" className="btn btn-primary max-sm:w-9 max-sm:px-0 pointer-coarse:max-sm:w-11"
                 onClick={() => { if (pathname === "/drafts") document.getElementById("caption")?.focus(); }}>
