@@ -4,15 +4,21 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AppShell, { useApp } from "@/components/AppShell";
+import AudioPanel from "@/components/AudioPanel";
+import InstagramPreview from "@/components/InstagramPreview";
 import MediaPanel, { itemFromDraftMedia, type MediaItem } from "@/components/MediaPanel";
 import SchedulePanel from "@/components/SchedulePanel";
+import { Alert, Icon, StatusPill } from "@/components/ui";
 import { api, ApiError, type Draft } from "@/lib/api";
+import type { ConnectionStatus } from "@/lib/instagram";
+import { isRealServer, livePublishing } from "@/lib/mode";
+import { isEditable } from "@/lib/posts";
 import { StaleGuard, type PostFormat } from "@/lib/media";
 
 const CHECK_TEXT = {
   none: "No media attached (caption-only draft).",
   incomplete: "Media incomplete. The draft is saved; add more before it can be published.",
-  complete: "Media fits the chosen format (local demo limits).",
+  complete: "Media fits the chosen format",
   invalid: "Media does not fit the chosen format.",
 } as const;
 
@@ -37,6 +43,8 @@ function Editor() {
   const [format, setFormat] = useState<PostFormat | null>(null);
   const [items, setItems] = useState<MediaItem[]>([]);
   const [msg, setMsg] = useState<{ kind: "ok" | "err" | "conflict"; text: string; fields?: string[] } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [handle, setHandle] = useState<string | null>(null);
   const guard = useRef(new StaleGuard());
   const base = `/clients/${client.client_id}/drafts/${id}`;
 
@@ -64,9 +72,27 @@ function Editor() {
     return () => g.reset();  // client switch or navigation: discard every late response
   }, [load]);
 
+  // Only for the name shown in the preview; the destination itself is confirmed in SchedulePanel.
+  useEffect(() => {
+    let live = true;
+    api<ConnectionStatus>(`/clients/${client.client_id}/instagram`)
+      .then((s) => { if (live) setHandle(s.connection?.username ?? null); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [client.client_id]);
+
+  const dirty = !!draft && (text !== draft.caption || format !== draft.format
+    || items.filter((it) => it.phase === "ready").map((it) => it.assetId).join() !== draft.media.map((m) => m.asset_id).join());
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (!draft) return;
+    if (!draft || saving) return;
+    setSaving(true);
     const ready = items.filter((it) => it.phase === "ready" && it.assetId);
     const ticket = guard.current.ticket();
     try {
@@ -90,47 +116,86 @@ function Editor() {
       } else {
         setMsg({ kind: "err", text: "Could not save. Your text and files are still here." });
       }
+    } finally {
+      setSaving(false);
     }
   }
 
-  if (!draft) return msg ? <p role="alert" className="text-red-700">{msg.text}</p> : <p className="text-stone-500">Loading…</p>;
-  // Saved schedules stay editable: the server re-validates, resets approval and starts a new generation.
-  const editable = canEdit && ["DRAFT", "PENDING", "AWAITING_APPROVAL"].includes(draft.status);
+  const back = <Link href="/drafts" className="inline-flex items-center gap-1 text-sm font-medium text-zinc-600 hover:text-zinc-900"><Icon name="left" />All posts</Link>;
+  if (!draft) {
+    return msg ? <div className="space-y-4">{back}<Alert tone="error">{msg.text}</Alert></div>
+      : <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]"><div className="skeleton h-96" /><div className="skeleton h-96" /></div>;
+  }
+  // The server lists what is allowed: a saved schedule stays editable (it re-validates and resets approval),
+  // while published, publishing and uncertain posts are locked.
+  const editable = canEdit && isEditable(draft);
+  const hashtags = text.match(/#[\p{L}\p{N}_]+/gu)?.length ?? 0;
 
   return (
     <>
-      <Link href="/drafts" className="text-sm text-stone-600 underline">← All drafts</Link>
-      <p className="mt-3 text-xs text-stone-500" data-testid="draft-meta">
-        {draft.status} · revision {draft.revision}
-        {draft.schedule ? ` · saved schedule ${draft.schedule.utc}` : " · not scheduled"}
-        {draft.external_id ? ` · import id ${draft.external_id}` : ""} · publishing disabled
-      </p>
-      <form onSubmit={save} className="mt-2 space-y-2">
-        <textarea aria-label="Caption" rows={6} value={text} disabled={!editable} onChange={(e) => setText(e.target.value)}
-          className="w-full rounded border border-stone-300 bg-white p-2 disabled:bg-stone-100" />
-        <MediaPanel clientId={client.client_id} draftId={draft.id} editable={editable} format={format} onFormat={setFormat}
-          items={items} setItems={setItems} />
-        <p data-testid="media-check" data-state={draft.media_check.state} className="text-xs text-stone-600">
-          Saved revision: {CHECK_TEXT[draft.media_check.state]}
-          {[...draft.media_check.issues, ...draft.media_check.notes].map((i) => (
-            <span key={i.code + (i.item ?? "")} className="block">{i.item ? `Item ${i.item}: ` : ""}{i.message} {i.suggestion}</span>
-          ))}
+      <div className="flex flex-wrap items-center gap-3">
+        {back}
+        <StatusPill status={draft.status} />
+        <p className="text-xs text-zinc-500" data-testid="draft-meta">
+          {draft.status} · revision {draft.revision}
+          {draft.schedule ? ` · saved schedule ${draft.schedule.utc}` : " · not scheduled"}
+          {draft.external_id ? ` · import id ${draft.external_id}` : ""}{livePublishing() ? "" : " · publishing disabled"}
         </p>
-        {editable && <button className="rounded bg-stone-900 px-3 py-1.5 text-white">Save changes</button>}
-      </form>
-      {msg && (
-        <div role={msg.kind === "ok" ? "status" : "alert"} className={msg.kind === "ok" ? "mt-3 text-sm text-green-800" : "mt-3 text-sm text-red-700"}>
-          {msg.text}{" "}
-          {msg.kind === "conflict" && <button onClick={() => void load()} className="underline">Reload latest</button>}
-          {msg.fields && msg.fields.length > 0 && (
-            <ul className="mt-1 list-disc pl-5">{msg.fields.map((f) => <li key={f}>{f}</li>)}</ul>
-          )}
-        </div>
+      </div>
+      {!editable && (
+        <Alert tone="info" className="mt-4" testId="locked-note">
+          {canEdit ? "This post can no longer be edited in its current state. Its content and history are kept." : `Your role (${client.role}) can view this post but not edit it.`}
+        </Alert>
       )}
-      <SchedulePanel key={`${client.client_id}:${draft.id}`} draft={draft} client={client} onChange={(d) => {
-        guard.current.bind({ clientId: client.client_id, draftId: d.id, revision: d.revision });
-        setDraft(d);
-      }} />
+      <div className="mt-4 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
+        <form onSubmit={save} className="min-w-0 space-y-4">
+          <section className="card p-5">
+            <div className="mb-2 flex items-baseline justify-between gap-3">
+              <h2 className="text-sm font-semibold">Caption and hashtags</h2>
+              <span className="text-xs text-zinc-500 tabular-nums">{[...text].length} characters · {hashtags} hashtags</span>
+            </div>
+            <textarea aria-label="Caption" rows={7} value={text} disabled={!editable} onChange={(e) => setText(e.target.value)}
+              placeholder="Write a caption. Add hashtags at the end." className="input w-full leading-6" />
+          </section>
+          <MediaPanel clientId={client.client_id} draftId={draft.id} editable={editable} format={format} onFormat={setFormat}
+            items={items} setItems={setItems} />
+          <AudioPanel key={draft.id} clientId={client.client_id} draft={draft} editable={editable} unsaved={dirty} onSaved={(d) => {
+            guard.current.bind({ clientId: client.client_id, draftId: d.id, revision: d.revision });
+            setDraft(d);
+            setFormat(d.format);
+            setItems((prev) => mergeAfterSave(d, prev));
+          }} />
+          <div data-testid="media-check" data-state={draft.media_check.state}
+            className={`rounded-lg border px-3 py-2 text-xs ${draft.media_check.state === "invalid" ? "border-red-200 bg-red-50 text-red-800" : draft.media_check.state === "incomplete" ? "border-amber-200 bg-amber-50 text-amber-900" : "border-zinc-200 bg-white text-zinc-600"}`}>
+            Saved revision: {CHECK_TEXT[draft.media_check.state]}{draft.media_check.state === "complete" && (isRealServer() ? "." : " (local demo limits).")}
+            {[...draft.media_check.issues, ...draft.media_check.notes].map((i) => (
+              <span key={i.code + (i.item ?? "")} className="block">{i.item ? `Item ${i.item}: ` : ""}{i.message} {i.suggestion}</span>
+            ))}
+          </div>
+          {editable && (
+            <div className="flex items-center gap-3">
+              <button disabled={saving} className="btn btn-primary">{saving ? "Saving…" : "Save changes"}</button>
+              <span className="text-xs text-zinc-500">{dirty ? "You have unsaved changes." : "All changes saved."}</span>
+            </div>
+          )}
+          {msg && (
+            <Alert tone={msg.kind === "ok" ? "ok" : "error"}>
+              {msg.text}{" "}
+              {msg.kind === "conflict" && <button type="button" onClick={() => void load()} className="font-semibold underline">Reload latest</button>}
+              {msg.fields && msg.fields.length > 0 && (
+                <ul className="mt-1 list-disc pl-5">{msg.fields.map((f) => <li key={f}>{f}</li>)}</ul>
+              )}
+            </Alert>
+          )}
+        </form>
+        <div className="min-w-0 space-y-4">
+          <InstagramPreview clientId={client.client_id} handle={draft.destination?.handle ?? handle} format={format} items={items} caption={text} />
+          <SchedulePanel key={`${client.client_id}:${draft.id}`} draft={draft} client={client} unsaved={dirty} onChange={(d) => {
+            guard.current.bind({ clientId: client.client_id, draftId: d.id, revision: d.revision });
+            setDraft(d);
+          }} />
+        </div>
+      </div>
     </>
   );
 }

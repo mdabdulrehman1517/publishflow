@@ -1,4 +1,5 @@
-"""Simulated publishing engine (Prompt 6). It extends the Phase 5 dispatcher at its existing boundary: the
+"""Publishing engine for the one configured target: the local simulator, or Instagram when real publishing is
+fully configured and switched on (Settings.publish_target). Both use this same code path and rules. It extends the Phase 5 dispatcher at its existing boundary: the
 same durable actions, outbox, leases, fences and database clock. There is no second scheduler.
 
 Plan (the sweep's ``publish_pass``). A post authorized for simulated publishing (``publish_mode``, bound to
@@ -98,18 +99,18 @@ def _http():
 
 
 def authorize_on_prepared(post: ScheduledPost, now: datetime) -> dict:
-    """Values PREPARE completion adds when simulated publishing is fully configured. Without the flag, it
+    """Values PREPARE completion adds when publishing to this post's environment is fully configured. Otherwise it
     adds nothing and the Phase 5 flow is unchanged (historical posts are never authorized retroactively)."""
     s = get_settings()
-    if s.publish_config_problem() or post.target_environment != "simulated":
+    if s.publish_config_problem() or post.target_environment != s.publish_target:
         return {}
-    return {"publish_mode": "simulated", "publish_generation": post.generation, "publish_stage": "authorized",
+    return {"publish_mode": s.publish_target, "publish_generation": post.generation, "publish_stage": "authorized",
             "publish_reason": None,
             "publish_next_at": now if s.publish_early_provider_prepare else None}
 
 
 def on_handoff(post: ScheduledPost, now: datetime) -> dict:
-    if post.publish_mode == "simulated" and post.publish_generation == post.generation:
+    if post.publish_mode == get_settings().publish_target and post.publish_generation == post.generation:
         return {"publish_next_at": now}
     return {}
 
@@ -312,7 +313,7 @@ def publish_pass(db: Session, res) -> None:
     if s.publish_config_problem():
         return
     now = clock.db_time(db)
-    ids = sw._fair_ids(db, [ScheduledPost.publish_next_at <= now, ScheduledPost.publish_mode == "simulated",
+    ids = sw._fair_ids(db, [ScheduledPost.publish_next_at <= now, ScheduledPost.publish_mode == s.publish_target,
                             ScheduledPost.status.in_(PLANNABLE)],
                        ScheduledPost.publish_next_at, batch=s.dispatch_sweep_batch, per_client=s.dispatch_sweep_per_client)
     for post in db.execute(select(ScheduledPost).where(ScheduledPost.id.in_(ids))
@@ -326,7 +327,8 @@ def publish_pass(db: Session, res) -> None:
 # ------------------------------------------------------------------------------------------------ helpers
 def _evidence(db: Session, post_id, client_id, kind: str, outcome: str, now, **kw) -> int:
     return db.execute(insert(PublishEvidence).values(
-        client_id=client_id, post_id=post_id, kind=kind, outcome=outcome[:48], observed_at=now, mode="simulated", **kw,
+        client_id=client_id, post_id=post_id, kind=kind, outcome=outcome[:48], observed_at=now,
+        mode=get_settings().publish_target, **kw,
     ).returning(PublishEvidence.id)).scalar_one()
 
 
@@ -339,8 +341,8 @@ def _finish(db: Session, c: wk.Claim, now, *, code: str | None = None, details: 
     if r.rowcount and status == "SUCCEEDED":
         db.execute(pg_insert(DispatchExecution).values(
             client_id=c.client_id, post_id=c.post_id, revision_no=c.revision_no, schedule_generation=c.generation,
-            step=c.step, work_key=c.work_key, action_id=c.action_id, fence=c.fence, mode="simulated", observed_at=now,
-            details={"simulated": True, **(details or {})}).on_conflict_do_nothing(constraint="uq_dispatch_executions_once"))
+            step=c.step, work_key=c.work_key, action_id=c.action_id, fence=c.fence, mode=get_settings().publish_target,
+            observed_at=now, details={"simulated": get_settings().publish_target == "simulated", **(details or {})}).on_conflict_do_nothing(constraint="uq_dispatch_executions_once"))
     return bool(r.rowcount)
 
 
@@ -442,6 +444,31 @@ def _closed_stale(db_factory, c: wk.Claim, code: str) -> str:
     return f"stale:{code}"
 
 
+def _native_audio(db_factory, c: wk.Claim, snap: Snap, cfg: dict | None) -> tuple[str, int, int] | None:
+    """Instagram's own audio, chosen in the approved revision. Availability is checked again right before the
+    container is created: a track that is gone holds the post for a person, it is never silently dropped."""
+    from ..services import connections as svc
+    if not cfg or cfg.get("mode") != "instagram":
+        return None
+    if snap.environment != "live" or not get_settings().instagram_native_audio_enabled:
+        raise wk.Permanent("instagram_audio_unavailable")
+    with db_factory() as db:
+        post = db.execute(select(ScheduledPost).where(ScheduledPost.id == c.post_id)).scalar_one()
+        conn = db.execute(select(InstagramConnection).where(InstagramConnection.id == post.target_connection_id,
+                                                            InstagramConnection.client_id == c.client_id)).scalar_one()
+        token = svc._load_credential(db, svc._ring(), conn, "user")
+        db.rollback()
+    if not token:
+        raise wk.Permanent("instagram_audio_needs_reconnect")
+    try:
+        _client().audio_info(token=token, account_id=snap.account, audio_id=str(cfg["audio_id"]))
+    except pub.PublishError as e:
+        if e.category in ("auth", "rejected", "config"):
+            raise wk.Permanent("instagram_audio_unavailable") from None
+        raise wk.Recoverable(f"audio_{e.code}"[:48]) from None
+    return str(cfg["audio_id"]), int(cfg["audio_volume"]), int(cfg["video_volume"])
+
+
 def _client() -> pub.GraphPublishClient:
     try:
         return pub.get_client()
@@ -457,6 +484,9 @@ def _create(db_factory, c: wk.Claim, worker: str) -> str:
     with db_factory() as db:
         post = db.execute(select(ScheduledPost).where(ScheduledPost.id == c.post_id)).scalar_one()
         items, caption, _fmt = layout(db, post)
+        audio_cfg = db.execute(select(PostRevision.audio).where(
+            PostRevision.post_id == post.id, PostRevision.client_id == post.client_id,
+            PostRevision.revision_no == c.revision_no)).scalar_one()
         item = next((i for i in items if i.ordinal == ordinal), None)
         latest = latest_containers(db, post)
         existing = db.execute(select(PublishContainer).where(
@@ -493,24 +523,32 @@ def _create(db_factory, c: wk.Claim, worker: str) -> str:
             db.commit()
         return "create_outcome_unknown"
     url = None
+    live = s.publish_target == "live"
     if asset is not None:
         with db_factory() as db:
             try:
-                grant = delivery.issue_internal(db, st.get_storage(), client_id=c.client_id, asset_id=asset.id)
+                grant = (delivery.issue_live if live else delivery.issue_internal)(
+                    db, st.get_storage(), client_id=c.client_id, asset_id=asset.id)
+            except st.StorageError:
+                raise wk.Recoverable("storage_unavailable") from None
             except delivery.DeliveryError as e:
                 raise wk.Permanent(e.code) from None
             finally:
                 db.rollback()
         try:
             with _http() as http:
-                delivery.verify_stream(grant, http, origin=s.media_internal_base_url,
-                                       deadline_s=max(5.0, s.dispatch_lease_seconds * 0.6))
+                budget = max(5.0, s.dispatch_lease_seconds * 0.6)
+                if live:
+                    delivery.verify_live(grant, http, st.get_storage(), deadline_s=budget)
+                else:
+                    delivery.verify_stream(grant, http, origin=s.media_internal_base_url, deadline_s=budget)
         except delivery.DeliveryError as e:
             if e.code in ("delivery_unreachable", "delivery_too_slow", "delivery_truncated", "delivery_expired"):
                 raise wk.Recoverable(e.code) from None
             raise wk.Permanent(e.code) from None
         url = grant.url
         _beat(db_factory, c, worker)
+    audio = _native_audio(db_factory, c, snap, audio_cfg) if item.wire_kind == "REELS" else None
     # Own the build durably BEFORE the request leaves (a crash after this point is 'maybe created').
     with db_factory() as db:
         got = _fenced(db, c)
@@ -541,7 +579,7 @@ def _create(db_factory, c: wk.Claim, worker: str) -> str:
         db.commit()
     spec = pub.CreateSpec(wire_kind=item.wire_kind, media_url=url, media_is_video=bool(asset and asset.kind == "VIDEO"),
                           caption=(caption or None) if ordinal == 0 and item.wire_kind != "STORIES" else None,
-                          children=tuple(children))
+                          children=tuple(children), audio=audio)
     started = time.monotonic()
     try:
         cid, err = _client().create_container(token=snap.token, account_id=snap.account, spec=spec), None
@@ -822,7 +860,49 @@ def _publish(db_factory, c: wk.Claim, worker: str) -> str:
     latency = int((time.monotonic() - started) * 1000)
     faults.hit("worker.after_send", post_id=c.post_id, step=c.step, action_id=c.action_id)
     # 4. record, keyed on the intent (not on the fence: the send already happened)
-    return record_publish(db_factory, c, intent_id, media_id, err, latency)
+    out = record_publish(db_factory, c, intent_id, media_id, err, latency)
+    if out == "published" and snap.environment == "live":
+        _record_permalink(db_factory, c, client, snap, media_id)
+    return out
+
+
+def _record_permalink(db_factory, c: wk.Claim, client, snap: Snap, media_id: str) -> None:
+    """Best effort, after the outcome is already recorded: the link a person opens to see the real post."""
+    try:
+        info = client.media_info(token=snap.token, media_id=media_id)
+    except pub.PublishError as e:
+        log.info("permalink not read code=%s", e.code)
+        return
+    if info.permalink:
+        with db_factory() as db:
+            _evidence(db, c.post_id, c.client_id, "STATUS_READ", "permalink", clock.db_time(db),
+                      provider_media_id=media_id, details={"permalink": info.permalink})
+            db.commit()
+
+
+def _recover_id(db_factory, c: wk.Claim, client, snap: Snap, intent: PublishIntent) -> tuple[str | None, str | None]:
+    """Live: Instagram's container status does not include the media id. The account's recent media is read, and an id
+    is accepted only when exactly ONE post appeared in the window of our send, its caption is ours, and no other
+    record claims it. Anything less certain leaves the id pending for a person."""
+    if intent.send_started_at is None:
+        return None, None
+    lo, hi = intent.send_started_at - timedelta(seconds=30), intent.send_started_at + timedelta(minutes=10)
+    try:
+        found = client.recent_media(token=snap.token, account_id=snap.account, since=lo)
+    except pub.PublishError:
+        return None, None
+    near = [m for m in found if m.timestamp is not None and lo <= m.timestamp <= hi]
+    if len(near) != 1:
+        return None, None
+    with db_factory() as db:
+        text_ = db.execute(select(PostRevision.composed_text).where(
+            PostRevision.post_id == c.post_id, PostRevision.revision_no == intent.revision_no)).scalar_one() or ""
+        taken = db.execute(select(func.count()).select_from(ScheduledPost).where(
+            ScheduledPost.provider_media_id == near[0].media_id)).scalar_one()
+        db.rollback()
+    if taken or (near[0].caption or "").strip() != text_.strip():
+        return None, None
+    return near[0].media_id, near[0].permalink
 
 
 def _withhold(db: Session, post: ScheduledPost, intent: PublishIntent, why: str, now) -> None:
@@ -879,6 +959,7 @@ def record_publish(db_factory, c: wk.Claim, intent_id: uuid.UUID, media_id: str 
 def _confirm(db: Session, post: ScheduledPost, intent: PublishIntent, media_id: str | None, now, *, kind: str,
              latency: int | None = None, action_id=None, fence=None) -> str:
     """Authoritative evidence for THIS intent's container: the provider says it is published."""
+    sim = get_settings().publish_target == "simulated"
     ev = _evidence(db, post.id, post.client_id, kind, "published" if media_id else "published_id_unavailable", now,
                    intent_id=intent.id, container_id=intent.container_id, provider_status="PUBLISHED",
                    provider_media_id=media_id, authoritative=True, action_id=action_id, fence=fence, latency_ms=latency)
@@ -899,14 +980,14 @@ def _confirm(db: Session, post: ScheduledPost, intent: PublishIntent, media_id: 
         action = {"PUBLISHING": "publish_succeeded", "UNKNOWN_PUBLISH": "reconcile_published",
                   "PUBLISHED_ID_PENDING": "id_recovered"}.get(post.status)
         if action:
-            core.move(db, post, action, event="publish.published_simulated", provider_media_id=media_id,
+            core.move(db, post, action, event=f"publish.published{'_simulated' if sim else ''}", provider_media_id=media_id,
                       published_at=now, publish_stage="published", **common,
-                      details={"intent_id": str(intent.id), "simulated": True, "evidence_id": ev})
+                      details={"intent_id": str(intent.id), "simulated": sim, "evidence_id": ev})
         return "published"
     action = {"PUBLISHING": "publish_confirmed_id_pending", "UNKNOWN_PUBLISH": "reconcile_id_pending"}.get(post.status)
     if action:
         core.move(db, post, action, event="publish.published_id_pending", publish_stage="id_pending", **common,
-                  details={"intent_id": str(intent.id), "simulated": True, "evidence_id": ev})
+                  details={"intent_id": str(intent.id), "simulated": sim, "evidence_id": ev})
     return "published_id_pending"
 
 
@@ -920,10 +1001,14 @@ def _reconcile(db_factory, c: wk.Claim, worker: str) -> str:
         db.expunge_all()
         db.rollback()
     state, err, latency = None, None, None
+    media_id, permalink = None, None
     if intent is not None:
         started = time.monotonic()
         try:
             state = _client().container_status(token=snap.token, container_id=intent.provider_container_id)
+            media_id = state.media_id
+            if state.status == "PUBLISHED" and media_id is None and snap.environment == "live":
+                media_id, permalink = _recover_id(db_factory, c, _client(), snap, intent)
         except pub.PublishError as e:
             err = e
         latency = int((time.monotonic() - started) * 1000)
@@ -945,8 +1030,11 @@ def _reconcile(db_factory, c: wk.Claim, worker: str) -> str:
                                 .execution_options(populate_existing=True)).scalar_one()
             authority = intent.status in ("SENDING", "UNCERTAIN", "CONFIRMED_ID_PENDING")
             if state is not None and state.status == "PUBLISHED" and authority:
-                out = _confirm(db, post, intent, state.media_id, now, kind="RECONCILE_READ", latency=latency,
+                out = _confirm(db, post, intent, media_id, now, kind="RECONCILE_READ", latency=latency,
                                action_id=c.action_id, fence=c.fence)
+                if permalink:
+                    _evidence(db, post.id, post.client_id, "STATUS_READ", "permalink", now, provider_media_id=media_id,
+                              details={"permalink": permalink})
             else:
                 code = (f"read_{state.status.lower()}" if state else f"read_failed_{err.code}") if intent else "no_intent"
                 if state is not None and state.status == "PUBLISHED":

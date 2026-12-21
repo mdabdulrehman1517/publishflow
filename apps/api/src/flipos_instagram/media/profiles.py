@@ -21,6 +21,7 @@ VALIDATOR_VERSION = "verify-v1"
 
 IMAGE_TYPES = ("image/jpeg", "image/png")  # PNG is converted to JPEG explicitly (see media.md)
 VIDEO_TYPES = ("video/mp4", "video/quicktime")
+AUDIO_TYPES = ("audio/mpeg", "audio/wav", "audio/mp4")   # MP3, WAV, M4A: music library only, never post media
 VIDEO_CODECS = ("h264", "hevc")
 AUDIO_CODECS = ("aac",)
 

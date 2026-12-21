@@ -128,6 +128,8 @@ def test_t5_10_sigkilled_worker_mid_preparation_is_recovered_exactly_once(world,
     _ready(db, live, "sweep", "relay", "watchdog", "worker")
     _retime(db, [pid], 6)
     wait_for(lambda: _statuses(db, [pid])[pid] == "PREPARING", 60, live, what="claim by worker-1")
+    # mid-preparation = the injected sleep has begun (its rule is used up); killing earlier would leave the rule to worker-2
+    wait_for(lambda: '"times": -1' in live.fault_file.read_text(), 10, live, step=0.05, what="worker-1 preparing")
     live.kill(w1)                                            # SIGKILL mid-preparation
     assert not w1.alive() and _statuses(db, [pid])[pid] == "PREPARING"
     live.start_worker("worker-2")

@@ -164,7 +164,7 @@ class InstagramConnection(Base):
             "(environment = 'simulated') = (left(provider_account_id, 4) = 'sim:')", name="identity_namespace"
         ),
         CheckConstraint(
-            "account_type IS NULL OR " + _in("account_type", ["BUSINESS", "CREATOR"]), name="account_type_valid"
+            "account_type IS NULL OR " + _in("account_type", ["BUSINESS", "CREATOR", "PROFESSIONAL"]), name="account_type_valid"
         ),
         CheckConstraint("generation >= 1 AND health_failures >= 0", name="counters_valid"),
         Index(
@@ -322,7 +322,7 @@ class OAuthSelectionCandidate(Base):
 ASSET_STATUSES = ("READY", "PURGED")
 UPLOAD_STATUSES = ("ISSUED", "RECEIVED", "VERIFYING", "READY", "REJECTED", "FAILED", "EXPIRED", "CANCELLED")
 UPLOAD_OPEN_STATUSES = ("ISSUED", "RECEIVED", "VERIFYING")
-UPLOAD_PURPOSES = ("FEED_IMAGE", "CAROUSEL", "REEL", "STORY")
+UPLOAD_PURPOSES = ("FEED_IMAGE", "CAROUSEL", "REEL", "STORY", "AUDIO")
 JOB_STATUSES = ("QUEUED", "RUNNING", "DONE", "FAILED")
 
 
@@ -341,7 +341,7 @@ class UploadAsset(Base):
             ["upload_id", "client_id"], ["media_uploads.id", "media_uploads.client_id"],
             name="fk_upload_assets_upload",
         ),
-        CheckConstraint(_in("kind", ["IMAGE", "VIDEO"]), name="kind_valid"),
+        CheckConstraint(_in("kind", ["AUDIO", "IMAGE", "VIDEO"]), name="kind_valid"),
         CheckConstraint("byte_size > 0", name="byte_size_positive"),
         CheckConstraint("char_length(sha256) = 64", name="sha256_len"),
         CheckConstraint(_in("status", ASSET_STATUSES), name="status_valid"),
@@ -526,7 +526,7 @@ class ScheduledPost(Base):
         ),
         CheckConstraint("status <> 'PUBLISHED' OR publish_barrier_at IS NULL OR publish_evidence_id IS NOT NULL",
                         name="published_has_evidence_row"),
-        CheckConstraint("publish_mode IS NULL OR publish_mode = 'simulated'", name="publish_mode_valid"),
+        CheckConstraint("publish_mode IS NULL OR publish_mode IN ('live', 'simulated')", name="publish_mode_valid"),
         CheckConstraint("(publish_mode IS NULL) = (publish_generation IS NULL)", name="publish_mode_bound"),
         Index(
             "uq_scheduled_posts_media_per_destination",
@@ -709,6 +709,8 @@ class PostRevision(Base):
     target_account_id: Mapped[str | None] = mapped_column(Text)
     target_connection_generation: Mapped[int | None] = mapped_column(Integer)
     profile_version: Mapped[str | None] = mapped_column(String(40))
+    # The exact audio choice (services/audio.py): NULL = the media's own sound. Immutable with the revision.
+    audio: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class PostMediaItem(Base):
@@ -1051,7 +1053,7 @@ class DispatchExecution(Base):
         ForeignKeyConstraint(["action_id", "client_id"], ["dispatch_actions.id", "dispatch_actions.client_id"],
                              name="fk_dispatch_executions_action"),
         CheckConstraint(_in("step", DISPATCH_STEPS), name="step_valid"),
-        CheckConstraint("mode = 'simulated'", name="mode_simulated_only"),
+        CheckConstraint("mode IN ('live', 'simulated')", name="mode_valid"),
         Index("ix_dispatch_executions_client", "client_id", text("observed_at DESC")),
     )
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -1337,3 +1339,79 @@ class PublishQuotaReservation(Base):
     window_s: Mapped[int] = mapped_column(Integer)
     reserved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# --- Uploaded music and audio mixing (migration 0007) --------------------------------------------------------
+class AudioTrack(Base):
+    """One entry of a client's music library: a VERIFIED audio asset plus who confirmed the commercial rights to
+    use it, when, and on what basis. Nothing can be mixed without this row."""
+
+    __tablename__ = "audio_tracks"
+    __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_audio_tracks_id_client_id"),
+        UniqueConstraint("asset_id", name="uq_audio_tracks_asset_id"),
+        ForeignKeyConstraint(["asset_id", "client_id"], ["upload_assets.id", "upload_assets.client_id"],
+                             name="fk_audio_tracks_asset"),
+        CheckConstraint(_in("rights_basis", ["owned", "licensed", "royalty_free"]), name="rights_basis_valid"),
+        Index("ix_audio_tracks_client", "client_id", text("created_at DESC")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client_accounts.id", ondelete="CASCADE"))
+    asset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    title: Mapped[str] = mapped_column(String(200))
+    artist: Mapped[str | None] = mapped_column(String(200))
+    rights_basis: Mapped[str] = mapped_column(String(20))
+    rights_note: Mapped[str | None] = mapped_column(String(500))
+    rights_confirmed_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    rights_confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MediaRender(Base):
+    """Durable FFmpeg work (same lease rules as MediaJob). A finished render owns a NEW immutable asset; the
+    source video or image and the music file are never modified."""
+
+    __tablename__ = "media_renders"
+    __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_media_renders_id_client_id"),
+        UniqueConstraint("output_asset_id", name="uq_media_renders_output_asset_id"),
+        ForeignKeyConstraint(["post_id", "client_id"], ["scheduled_posts.id", "scheduled_posts.client_id"],
+                             name="fk_media_renders_post"),
+        ForeignKeyConstraint(["source_asset_id", "client_id"], ["upload_assets.id", "upload_assets.client_id"],
+                             name="fk_media_renders_source"),
+        ForeignKeyConstraint(["audio_asset_id", "client_id"], ["upload_assets.id", "upload_assets.client_id"],
+                             name="fk_media_renders_audio"),
+        ForeignKeyConstraint(["output_asset_id", "client_id"], ["upload_assets.id", "upload_assets.client_id"],
+                             name="fk_media_renders_output"),
+        CheckConstraint(_in("kind", ["VIDEO_MIX", "IMAGE_REEL"]), name="kind_valid"),
+        CheckConstraint(_in("status", JOB_STATUSES), name="status_valid"),
+        CheckConstraint("(status = 'DONE') = (output_asset_id IS NOT NULL)", name="done_has_output"),
+        CheckConstraint("status <> 'RUNNING' OR (lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)",
+                        name="running_has_lease"),
+        CheckConstraint("kind <> 'IMAGE_REEL' OR audio_asset_id IS NOT NULL", name="image_reel_has_audio"),
+        CheckConstraint("attempts >= 0 AND max_attempts >= 1", name="attempts_valid"),
+        Index("ix_media_renders_ready", "run_after", postgresql_where=text("status = 'QUEUED'")),
+        Index("ix_media_renders_post", "post_id", text("created_at DESC")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **UUID_PK)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    post_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    kind: Mapped[str] = mapped_column(String(12))
+    source_asset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    audio_asset_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    config: Mapped[dict] = mapped_column(JSONB)          # validated numbers only (services/audio.py)
+    config_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(10), server_default="QUEUED")
+    error_code: Mapped[str | None] = mapped_column(String(48))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(SmallInteger, server_default="3")
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+    lease_owner: Mapped[str | None] = mapped_column(String(80))
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    output_asset_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), **NOW)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

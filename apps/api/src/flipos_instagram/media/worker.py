@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from ..db import get_sessionmaker
 from ..models import MediaJob, MediaUpload, PublishAuditLog, UploadAsset
 from ..settings import get_settings
-from . import probe
+from . import probe, render
 from . import storage as st
 from .profiles import PROFILE_VERSION, VALIDATOR_VERSION
 
@@ -164,9 +164,13 @@ def inspect(job: Claimed, storage: st.Storage) -> Outcome:
             if actual is None or actual in ("image/gif", "image/webp", "image/heif"):
                 return _rejected("unsupported_type", f"unsupported_type:{actual or 'unknown'}")
             declared_family = declared.split("/")[0]
-            if actual.split("/")[0] != declared_family or (declared_family == "image" and actual != declared):
+            if declared == "audio/mp4" and actual == "video/mp4":
+                actual = declared            # many M4A files carry a generic MP4 brand; the streams decide
+            if actual.split("/")[0] != declared_family or (declared_family == "audio" and actual != declared) or (
+                    declared_family == "image" and actual != declared):
                 return _rejected("type_mismatch", f"type_mismatch:{actual}")
-            out = _inspect_image(src, work, actual) if declared_family == "image" else _inspect_video(src, work)
+            out = (_inspect_image(src, work, actual) if declared_family == "image" else
+                   _inspect_audio(src, work, actual) if declared_family == "audio" else _inspect_video(src, work))
             if out.kind == "ready":
                 out.source_sha256 = digest
                 if out.derived is None:
@@ -239,6 +243,62 @@ def _fps_milli(rate: str | None) -> int | None:
         return round(int(num) * 1000 / int(den)) if int(den) else None
     except (ValueError, ZeroDivisionError):
         return None
+
+
+AUDIO_CONTAINERS = {"audio/mpeg": {"mp3"}, "audio/wav": {"wav"}, "audio/mp4": {"mp4", "m4a", "mov"}}
+AUDIO_FILE_CODECS = {"audio/mpeg": ("mp3",), "audio/mp4": ("aac", "alac"),
+                     "audio/wav": ("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_u8")}
+MIN_AUDIO_MS = 1_000
+
+
+def _inspect_audio(src: Path, work: Path, actual: str) -> Outcome:
+    """MP3, WAV or M4A for the music library: container, codec and duration as measured, then a full decode."""
+    s = get_settings()
+    res = probe.run(probe.ffprobe_argv(src), limits=_limits(), cwd=work)
+    if res.timed_out:
+        return _rejected("processing_timeout")
+    if probe.hit_resource_limit(res):
+        raise TemporaryFailure("resource_limit")
+    data = _parse_json(res)
+    if res.returncode != 0 or not isinstance(data, dict):
+        return _rejected("audio_corrupt")
+    fmt = data.get("format") or {}
+    if not AUDIO_CONTAINERS[actual] & set((fmt.get("format_name") or "").split(",")):
+        return _rejected("audio_container_unsupported")
+    streams = data.get("streams") or []
+    if any(x.get("codec_type") == "video" and not (x.get("disposition") or {}).get("attached_pic") for x in streams):
+        return _rejected("audio_has_video")
+    audio = next((x for x in streams if x.get("codec_type") == "audio"), None)
+    if audio is None:
+        return _rejected("no_audio_stream")
+    if audio.get("codec_name") not in AUDIO_FILE_CODECS[actual]:
+        return _rejected("audio_codec_unsupported")
+    try:
+        duration_ms = round(float(audio.get("duration") or fmt.get("duration")) * 1000)
+    except (TypeError, ValueError):
+        return _rejected("audio_duration_unknown")
+    if duration_ms < MIN_AUDIO_MS:
+        return _rejected("audio_too_short")
+    if duration_ms > s.audio_max_duration_seconds * 1000:
+        return _rejected("audio_too_long")
+    full = probe.run(probe.ffmpeg_audio_integrity_argv(src), limits=_limits(), cwd=work)
+    if full.timed_out:
+        return _rejected("processing_timeout")
+    if probe.hit_resource_limit(full):
+        raise TemporaryFailure("resource_limit")
+    decoded = [ln.split(b"=", 1)[1] for ln in full.stdout.splitlines() if ln.startswith(b"out_time_us=")]
+    try:
+        decoded_ms = int(decoded[-1]) / 1000 if decoded else 0
+    except ValueError:
+        decoded_ms = 0
+    if full.returncode != 0 or full.stderr.strip() or decoded_ms < duration_ms * 0.95 - 100:
+        return _rejected("audio_corrupt")       # undecodable, or shorter than its header says (truncated)
+    try:
+        bit_rate = int(fmt.get("bit_rate")) if fmt.get("bit_rate") else None
+    except ValueError:
+        bit_rate = None
+    return Outcome("ready", meta={"kind": "AUDIO", "duration_ms": duration_ms, "container": actual.split("/")[1],
+                                  "audio_codec": audio["codec_name"][:40], "bit_rate": bit_rate, "notes": []})
 
 
 def _inspect_video(src: Path, work: Path) -> Outcome:
@@ -336,8 +396,8 @@ def finalize(db: Session, job: Claimed, out: Outcome, storage: st.Storage) -> st
         db.execute(insert(UploadAsset).values(
             id=asset_id, client_id=job.client_id, uploaded_by_user_id=job.created_by, kind=m["kind"],
             content_type=content_type, byte_size=out.size, sha256=out.sha256, storage_key=key,
-            upload_id=job.upload_id, status="READY", display_filename=job.filename, width=m["width"],
-            height=m["height"], rotation=m.get("rotation"), duration_ms=m.get("duration_ms"),
+            upload_id=job.upload_id, status="READY", display_filename=job.filename, width=m.get("width"),
+            height=m.get("height"), rotation=m.get("rotation"), duration_ms=m.get("duration_ms"),
             container=m.get("container"), video_codec=m.get("video_codec"), audio_codec=m.get("audio_codec"),
             frame_rate_milli=m.get("frame_rate_milli"), bit_rate=m.get("bit_rate"),
             profile_version=PROFILE_VERSION, validator_version=VALIDATOR_VERSION,
@@ -426,6 +486,8 @@ def run_forever(stop: threading.Event | None = None) -> None:
     while not stop.is_set():
         try:
             result = process_one(owner)
+            if result is None:      # uploads first, then audio renders
+                result = render.process_one(owner)
         except Exception as e:  # database down etc.: back off, never crash-loop
             log.error("media worker loop error=%s", type(e).__name__)
             result = None

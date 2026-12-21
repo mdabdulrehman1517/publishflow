@@ -1,4 +1,6 @@
+import type { AudioChoice } from "./audio";
 import type { DraftMedia, MediaCheck, PostFormat } from "./media";
+import type { ProviderMode } from "./mode";
 import type { Destination, DispatchView, ScheduleView } from "./schedule";
 
 export type FieldError = { path: string; code: string; message: string };
@@ -16,6 +18,10 @@ export class ApiError extends Error {
   }
 }
 
+/** The server's message with its field details, or ``fallback`` when the server was not reached. */
+export const errorText = (e: unknown, fallback: string): string =>
+  e instanceof ApiError ? [...new Set([e.message, ...e.fields.map((f) => f.message)])].join(" ") : fallback;
+
 export type Membership = {
   client_id: string; name: string; slug: string; timezone: string; requires_approval: boolean; role: string;
 };
@@ -25,8 +31,8 @@ export type Session = {
   active_client_id: string | null;
   csrf_token: string;
   mode: "local-only";
-  live_publishing_enabled: false;
-  instagram_provider_mode: "disabled" | "simulated";
+  live_publishing_enabled: boolean;
+  instagram_provider_mode: ProviderMode;
 };
 export type Draft = {
   id: string; client_id: string; status: string; caption: string; revision: number; version: number;
@@ -37,10 +43,27 @@ export type Draft = {
   // Prompt 4: saved schedule (original wall time + zone + offset + UTC) and the bound destination.
   schedule: ScheduleView | null; destination: Destination | null; generation: number;
   scheduled_revision: number | null; approved_generation: number | null; external_id: string | null;
-  simulation_only: true;
+  simulation_only: boolean;
+  /** The chosen sound; null = the media as uploaded. */
+  audio?: AudioChoice | null;
   // Prompt 5: what the background dispatcher did / will do (server-rendered labels and allowed actions).
   dispatch?: DispatchView | null;
 };
+
+/** Fired on a 401 from any call except sign-in and the session check, so the shell can say so once. */
+export const SESSION_EXPIRED_EVENT = "publishflow:session-expired";
+
+// Where to go after signing in again. Only this app's own page paths are stored or honoured.
+const RETURN_KEY = "publishflow.return";
+const isPagePath = (p: string | null): p is string => !!p && /^\/(dashboard|calendar|drafts|schedule|imports|settings)(\/[\w-]+)*$/.test(p);
+export function rememberReturnPath(path: string): void {
+  if (isPagePath(path)) sessionStorage.setItem(RETURN_KEY, path);
+}
+export function takeReturnPath(): string {
+  const p = sessionStorage.getItem(RETURN_KEY);
+  sessionStorage.removeItem(RETURN_KEY);
+  return isPagePath(p) ? p : "/dashboard";
+}
 
 let csrfToken: string | null = null;
 export const setCsrf = (t: string | null) => { csrfToken = t; };
@@ -78,6 +101,11 @@ export async function api<T>(
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
   if (res.status === 204) return undefined as T;
-  if (!res.ok) throw await parseError(res);
+  if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    throw await parseError(res);
+  }
   return (await res.json()) as T;
 }

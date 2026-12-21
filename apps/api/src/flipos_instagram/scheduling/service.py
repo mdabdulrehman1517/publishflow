@@ -92,9 +92,10 @@ def confirm_destination(conn: InstagramConnection | None, dest, fmt: str | None)
 
 
 def full_problems(*, conn: InstagramConnection | None, fmt: str | None, caption: str, assets: list[UploadAsset],
-                  utc: datetime | None, now: datetime) -> list[Problem]:
-    """Everything a saved schedule must satisfy, in one place (also used on approval and by imports)."""
-    out = validate.target_problems(conn, fmt) + validate.caption_problems(caption) + validate.media_problems(fmt, assets)
+                  utc: datetime | None, now: datetime, audio: list[Problem] | None = None) -> list[Problem]:
+    """Everything a saved schedule must satisfy, in one place (also used on approval and by imports).
+    ``audio``: the result of ``audio_state`` for the revision."""
+    out = list(audio or []) + validate.target_problems(conn, fmt) + validate.caption_problems(caption) + validate.media_problems(fmt, assets)
     if utc is None:
         out.append(Problem("schedule_time_required", "when", "Choose a publish date and time.", "Pick a time."))
     else:
@@ -102,9 +103,16 @@ def full_problems(*, conn: InstagramConnection | None, fmt: str | None, caption:
     return out
 
 
+def audio_state(db: Session, ctx: ClientContext, post: ScheduledPost, audio: dict | None, fmt: str | None,
+                assets: list[UploadAsset], conn: InstagramConnection | None) -> list[Problem]:
+    from ..services.audio import audio_problems
+    return audio_problems(db, client_id=ctx.client.id, post_id=post.id, audio=audio, fmt=fmt,
+                          asset_ids=[a.id for a in assets], conn=conn)
+
+
 def new_revision(db: Session, ctx: ClientContext, post: ScheduledPost, *, caption: str, fmt: str | None,
                  asset_ids: list[uuid.UUID], when: Resolved | None, conn: InstagramConnection | None,
-                 from_rev: PostRevision | None = None) -> PostRevision:
+                 from_rev: PostRevision | None = None, audio: dict | None = None) -> PostRevision:
     """Insert revision current+1 (immutable). ``when``/``conn`` None = carry the previous values."""
     sched = dict(scheduled_at=when.utc, tz_name=when.tz_name, local_wall_time=when.wall,
                  utc_offset_minutes=when.offset_minutes) if when else dict(
@@ -117,7 +125,7 @@ def new_revision(db: Session, ctx: ClientContext, post: ScheduledPost, *, captio
                   target_connection_generation=from_rev.target_connection_generation) if from_rev else {}
     rev = db.execute(insert(PostRevision).values(
         client_id=ctx.client.id, post_id=post.id, revision_no=post.current_revision_no + 1, composed_text=caption,
-        format=fmt, created_by_user_id=ctx.user.id, profile_version=PROFILE_VERSION, **sched, **target,
+        format=fmt, created_by_user_id=ctx.user.id, profile_version=PROFILE_VERSION, audio=audio, **sched, **target,
     ).returning(PostRevision)).scalar_one()
     for pos, aid in enumerate(asset_ids, start=1):
         db.execute(insert(PostMediaItem).values(client_id=ctx.client.id, revision_id=rev.id, asset_id=aid,
@@ -148,7 +156,8 @@ def schedule(db: Session, ctx: ClientContext, post_id: uuid.UUID, body: Schedule
     conn = confirm_destination(lock_destination(db, ctx), body.destination, rev.format)
     assets = _current_assets(db, ctx, rev)
     problems = validate.errors(full_problems(conn=conn, fmt=rev.format, caption=rev.composed_text, assets=assets,
-                                             utc=when.utc, now=clock.db_now(db)))
+                                             utc=when.utc, now=clock.db_now(db),
+                                             audio=audio_state(db, ctx, post, rev.audio, rev.format, assets, conn)))
     if problems:
         raise problems_error(problems, "This post is not ready to be scheduled. Nothing was changed.")
     target_status = "AWAITING_APPROVAL" if submit else "PENDING"
@@ -163,7 +172,7 @@ def _commit_schedule(db: Session, ctx: ClientContext, post: ScheduledPost, rev: 
     from ..services.drafts import audit
     new_fmt = rev.format if keep_format else fmt
     new_rev = new_revision(db, ctx, post, caption=rev.composed_text if caption is None else caption, fmt=new_fmt,
-                           asset_ids=[a.id for a in assets], when=when, conn=conn)
+                           asset_ids=[a.id for a in assets], when=when, conn=conn, audio=rev.audio)
     updated = db.execute(update(ScheduledPost).where(
         ScheduledPost.id == post.id, ScheduledPost.client_id == ctx.client.id, ScheduledPost.version == post.version,
     ).values(
@@ -210,7 +219,8 @@ def reschedule(db: Session, ctx: ClientContext, post_id: uuid.UUID, body: Schedu
                        details={"scheduled_handle_changed": True})
     assets = _current_assets(db, ctx, rev)
     problems = validate.errors(full_problems(conn=conn, fmt=rev.format, caption=rev.composed_text, assets=assets,
-                                             utc=when.utc, now=clock.db_now(db)))
+                                             utc=when.utc, now=clock.db_now(db),
+                                             audio=audio_state(db, ctx, post, rev.audio, rev.format, assets, conn)))
     if problems:
         raise problems_error(problems, "The post cannot be rescheduled. Nothing was changed.")
     status = "AWAITING_APPROVAL" if ctx.client.requires_approval else "PENDING"
@@ -244,7 +254,8 @@ def approve(db: Session, ctx: ClientContext, post_id: uuid.UUID, *, expected_ver
                        details={"reason": "target_changed"})
     assets = _current_assets(db, ctx, rev)
     problems = validate.errors(full_problems(conn=conn, fmt=rev.format, caption=rev.composed_text, assets=assets,
-                                             utc=rev.scheduled_at, now=clock.db_now(db)))
+                                             utc=rev.scheduled_at, now=clock.db_now(db),
+                                             audio=audio_state(db, ctx, post, rev.audio, rev.format, assets, conn)))
     if problems:
         raise problems_error(problems, "This post can no longer be approved as it is. Nothing was changed.",
                              code=ErrorCode.APPROVAL_STALE, status=409)

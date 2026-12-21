@@ -26,9 +26,11 @@ from sqlalchemy import exists, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from ..models import (
+    AudioTrack,
     ImportPreview,
     ImportPreviewAsset,
     MediaJob,
+    MediaRender,
     MediaUpload,
     PostMediaItem,
     PostRevision,
@@ -95,7 +97,13 @@ def _is_referenced(db: Session, asset: UploadAsset, *, cancelled_before=None) ->
                   & (ImportPreview.client_id == ImportPreviewAsset.client_id))
             .where(ImportPreviewAsset.asset_id == asset.id, ImportPreviewAsset.client_id == asset.client_id,
                    ImportPreview.status == "OPEN", ImportPreview.expires_at > func.now()))
-    return db.execute(select(exists(q) | exists(held))).scalar_one()
+    # Music in the library, and files that an unfinished audio render still reads.
+    library = select(AudioTrack.id).where(AudioTrack.asset_id == asset.id, AudioTrack.client_id == asset.client_id,
+                                          AudioTrack.archived_at.is_(None))
+    rendering = select(MediaRender.id).where(
+        MediaRender.client_id == asset.client_id, MediaRender.status.in_(("QUEUED", "RUNNING")),
+        (MediaRender.source_asset_id == asset.id) | (MediaRender.audio_asset_id == asset.id))
+    return db.execute(select(exists(q) | exists(held) | exists(library) | exists(rendering))).scalar_one()
 
 
 def _purge(db: Session, storage: st.Storage, asset_id: uuid.UUID, *, cancelled_before, dry_run: bool,

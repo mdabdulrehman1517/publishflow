@@ -1,0 +1,10 @@
+# Local product demo (scripts/demo.sh). Used ONLY with `-p flipos-demo`: its own database, media and
+# simulator volumes, on its own ports, so the development stack and its data are never touched.
+# The web container serves a production build: no compile pauses while presenting.
+services:
+  web:
+    command: ["sh", "-c", "npm run build && npm start"]
+  # No --reload: the simulator keeps its access tokens in memory, so a reload after any file save under
+  # devtools/ would revoke the demo connection and hold every scheduled post for review.
+  meta-sim:
+    command: ["uvicorn", "meta_sim.app:app", "--app-dir", "/app/devtools", "--host", "0.0.0.0", "--port", "8020"]

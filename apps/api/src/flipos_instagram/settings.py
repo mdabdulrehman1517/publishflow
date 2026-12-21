@@ -1,17 +1,42 @@
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+CALLBACK_PATH = "/api/instagram/callback"
+LIVE_AUTHORIZATION_PHRASE = "publish-to-approved-accounts"
+R2_ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
+# Railway's private S3 buckets: no account id, and the bucket name is part of the host.
+RAILWAY_BUCKET_ENDPOINT = "https://t3.storageapi.dev"
+R2_ENDPOINT_RE = re.compile(r"^https://([0-9a-f]{32})(?:\.(?:eu|us|fedramp))?\.r2\.cloudflarestorage\.com/?$")
+R2_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+META_APP_ID_RE = re.compile(r"^[0-9]{5,30}$")
+
+
+def _secret(v: SecretStr | None) -> str:
+    return v.get_secret_value() if v is not None else ""
+
+
+def _https_origin(url: str) -> bool:
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme == "https" and bool(u.hostname) and u.path in ("", "/") and not u.query
 
 
 class Settings(BaseSettings):
     """Process configuration, read from the environment only (never from source)."""
 
-    model_config = SettingsConfigDict(env_file=None, extra="ignore", populate_by_name=True)
+    # hide_input_in_errors: a startup error names the variable and the problem, never the value.
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", populate_by_name=True,
+                                      hide_input_in_errors=True)
 
     environment: Literal["development", "test", "production"] = Field(
         default="development", alias="APP_ENV"
@@ -33,8 +58,8 @@ class Settings(BaseSettings):
     local_user_email: str = Field(default="local.operator@example.test", alias="LOCAL_USER_EMAIL")
     local_user_password: SecretStr | None = Field(default=None, alias="LOCAL_USER_PASSWORD")
 
-    # Live publishing has no implementation in this phase. The flag exists so that turning it on
-    # fails loudly instead of being silently ignored.
+    # Master switch for REAL Instagram publishing, default OFF. Turning it on with anything missing is refused
+    # at startup (see live_publish_problems); it never falls back to the simulator.
     live_publishing_enabled: bool = Field(default=False, alias="LIVE_PUBLISHING_ENABLED")
 
     migrations_dir: Path = Field(
@@ -43,7 +68,8 @@ class Settings(BaseSettings):
 
     # --- Instagram account connection (Prompt 2) -------------------------------------------------
     # disabled (default): no provider code runs. simulated: talks ONLY to the local simulator
-    # (devtools/meta_sim), never allowed in production. live: refused in this phase.
+    # (devtools/meta_sim), never allowed in production. live: Meta Facebook Login (docs/instagram/live-meta.md);
+    # connecting an account does not allow publishing, which needs LIVE_PUBLISHING_ENABLED as well.
     instagram_provider_mode: Literal["disabled", "simulated", "live"] = Field(
         default="disabled", alias="INSTAGRAM_PROVIDER_MODE"
     )
@@ -54,10 +80,23 @@ class Settings(BaseSettings):
     sim_internal_url: str = Field(default="http://meta-sim:8020", alias="SIM_INTERNAL_URL")  # server
     sim_client_id: str = Field(default="flipos-local-sim", alias="SIM_CLIENT_ID")
     sim_client_secret: SecretStr | None = Field(default=None, alias="SIM_CLIENT_SECRET")
-    # Real Meta credentials are never used in this phase; they are read only to refuse mixing them
-    # with the simulator.
+    # Real Meta app credentials: used only with INSTAGRAM_PROVIDER_MODE=live, refused with the simulator.
     meta_app_id: str | None = Field(default=None, alias="META_APP_ID")
     meta_app_secret: SecretStr | None = Field(default=None, alias="META_APP_SECRET")
+    # Only the Facebook Login product (Instagram account linked to a Page) is implemented. Instagram Login uses
+    # another host, scopes and token type and is refused rather than mixed in.
+    meta_login_product: str = Field(default="facebook_login", alias="META_LOGIN_PRODUCT")
+    # Optional: the callback registered in the Meta app. It must equal PUBLIC_WEB_ORIGIN + /api/instagram/callback.
+    meta_oauth_callback_url: str = Field(default="", alias="META_OAUTH_CALLBACK_URL")
+    # Comma-separated numeric Instagram professional account ids that real posts may be published to.
+    live_approved_account_ids_raw: str = Field(default="", alias="LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS")
+    # A deliberate second key: must be exactly LIVE_AUTHORIZATION_PHRASE before real publishing can start.
+    live_publishing_authorization: str = Field(default="", alias="LIVE_PUBLISHING_AUTHORIZATION")
+    # Stories are documented for Business (not Creator) accounts and the API does not expose which one an account
+    # is, so an operator confirms it.
+    instagram_stories_enabled: bool = Field(default=False, alias="INSTAGRAM_STORIES_ENABLED")
+    # Instagram's own audio library on Reels. Off until verified against the company's app and account.
+    instagram_native_audio_enabled: bool = Field(default=False, alias="INSTAGRAM_NATIVE_AUDIO_ENABLED")
     # Token encryption: "k2:<base64url 32 bytes>,k1:<...>". Separate from SESSION_SECRET.
     # Parsed lazily (services/crypto.py) so a missing/bad key fails closed for connection
     # operations only; sign-in, drafts and readiness keep working.
@@ -109,7 +148,15 @@ class Settings(BaseSettings):
     r2_access_key_id: str | None = Field(default=None, alias="R2_ACCESS_KEY_ID")
     r2_secret_access_key: SecretStr | None = Field(default=None, alias="R2_SECRET_ACCESS_KEY")
     r2_bucket: str | None = Field(default=None, alias="R2_BUCKET")
-    r2_endpoint: str | None = Field(default=None, alias="R2_ENDPOINT")  # optional override
+    r2_endpoint: str | None = Field(default=None, alias="R2_ENDPOINT")  # optional: jurisdiction endpoints
+
+    # --- Uploaded music and audio mixing (FFmpeg in the media worker) -------------------------------------------
+    audio_max_bytes: int = Field(default=30 * 1024 * 1024, alias="AUDIO_MAX_BYTES", ge=1024, le=500 * 1024 * 1024)
+    audio_max_duration_seconds: int = Field(default=600, alias="AUDIO_MAX_DURATION_SECONDS", ge=1, le=3600)
+    audio_render_timeout_seconds: float = Field(default=300.0, alias="AUDIO_RENDER_TIMEOUT_SECONDS", gt=0, le=3600)
+    audio_render_cpu_seconds: int = Field(default=600, alias="AUDIO_RENDER_CPU_SECONDS", ge=1, le=7200)
+    audio_render_memory_mb: int = Field(default=1280, alias="AUDIO_RENDER_MEMORY_MB", ge=128)
+    audio_render_max_open: int = Field(default=5, alias="AUDIO_RENDER_MAX_OPEN", ge=1, le=100)
 
     # --- Prompt 4: scheduling and monthly import (saved schedules only; nothing is dispatched) ---
     schedule_min_lead_seconds: int = Field(default=300, alias="SCHEDULE_MIN_LEAD_SECONDS", ge=0, le=86400)
@@ -199,26 +246,108 @@ class Settings(BaseSettings):
     def provider_enabled(self) -> bool:
         return self.instagram_provider_mode != "disabled"
 
+    @property
+    def live_approved_account_ids(self) -> frozenset[str]:
+        return frozenset(x.strip() for x in self.live_approved_account_ids_raw.split(",") if x.strip())
+
+    @property
+    def oauth_callback_url(self) -> str:
+        return self.public_web_origin.rstrip("/") + CALLBACK_PATH
+
+    @property
+    def publish_target(self) -> str:
+        """The one environment this process may publish to. Never both."""
+        return "live" if self.instagram_provider_mode == "live" else "simulated"
+
+    def r2_problems(self) -> list[str]:
+        """Missing or malformed R2 settings, by variable name (never a value)."""
+        out = [f"{name} is not set" for name, v in (
+            ("R2_BUCKET", self.r2_bucket), ("R2_ACCESS_KEY_ID", self.r2_access_key_id),
+            ("R2_SECRET_ACCESS_KEY", _secret(self.r2_secret_access_key))) if not (v or "").strip()]
+        account, endpoint = (self.r2_account_id or "").strip(), (self.r2_endpoint or "").strip()
+        railway = endpoint.rstrip("/") == RAILWAY_BUCKET_ENDPOINT
+        if not account and not railway:
+            out.append("R2_ACCOUNT_ID is not set")
+        elif account and not R2_ACCOUNT_RE.match(account):
+            out.append("R2_ACCOUNT_ID must be the 32-character hexadecimal account id")
+        if endpoint and not railway:
+            m = R2_ENDPOINT_RE.match(endpoint)
+            if not m:
+                out.append("R2_ENDPOINT must be https://<account id>[.eu|.us|.fedramp].r2.cloudflarestorage.com with no path, "
+                           f"or {RAILWAY_BUCKET_ENDPOINT} (Railway bucket)")
+            elif account and m.group(1) != account:
+                out.append("R2_ENDPOINT and R2_ACCOUNT_ID name different accounts")
+        if (self.r2_bucket or "").strip() and not R2_BUCKET_RE.match((self.r2_bucket or "").strip()):
+            out.append("R2_BUCKET is not a valid bucket name (3-63 lowercase letters, digits or hyphens)")
+        return out
+
+    def meta_problems(self) -> list[str]:
+        """Missing or malformed Meta settings, by variable name (never a value)."""
+        out = []
+        if self.meta_login_product != "facebook_login":
+            out.append("META_LOGIN_PRODUCT must be facebook_login (the only implemented product)")
+        if not META_APP_ID_RE.match((self.meta_app_id or "").strip()):
+            out.append("META_APP_ID is not set" if not (self.meta_app_id or "").strip()
+                       else "META_APP_ID must be the numeric app id")
+        secret = _secret(self.meta_app_secret).strip()
+        if not secret:
+            out.append("META_APP_SECRET is not set")
+        elif len(secret) < 16:
+            out.append("META_APP_SECRET is too short to be an app secret")
+        if self.meta_oauth_callback_url.strip() and self.meta_oauth_callback_url.strip() != self.oauth_callback_url:
+            out.append(f"META_OAUTH_CALLBACK_URL must equal PUBLIC_WEB_ORIGIN + {CALLBACK_PATH}")
+        return out
+
+    def _dispatch_problem_code(self) -> str | None:
+        if not self.dispatch_enabled:
+            return "dispatch_disabled"
+        url = _secret(self.dispatch_broker_url).strip()
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return "broker_not_configured"
+        if parts.scheme not in ("redis", "rediss") or not parts.hostname or not parts.password:
+            return "broker_not_configured"   # e.g. REDIS_PASSWORD missing: redis://:@redis:6379/0
+        return None
+
+    def live_publish_problems(self) -> list[str]:
+        """Everything that still blocks REAL publishing, by variable name. Static configuration only: the
+        connected account, its permissions, the dispatcher and storage are checked again at run time.
+        The broker is reported by the dispatch services, which are the only ones that receive its URL."""
+        out = []
+        if self.environment == "development":
+            out.append("APP_ENV must be production")
+        if self.instagram_provider_mode != "live":
+            out.append("INSTAGRAM_PROVIDER_MODE must be live")
+        out += self.meta_problems()
+        if self.environment == "production" and not _https_origin(self.public_web_origin):
+            out.append("PUBLIC_WEB_ORIGIN must be an https:// origin")
+        if self.storage_backend != "r2":
+            out.append("STORAGE_BACKEND must be r2 (Meta must be able to fetch the media)")
+        out += self.r2_problems()
+        if not _secret(self.token_encryption_keys).strip() or not (self.token_encryption_active_key or "").strip():
+            out.append("TOKEN_ENCRYPTION_KEYS / TOKEN_ENCRYPTION_ACTIVE_KEY are not set")
+        if not self.dispatch_enabled:
+            out.append("DISPATCH_ENABLED must be true")
+        ids = self.live_approved_account_ids
+        if not ids:
+            out.append("LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS lists no approved destination")
+        elif any(not re.fullmatch(r"[0-9]{5,30}", i) for i in ids):
+            out.append("LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS must contain numeric Instagram account ids only")
+        if self.live_publishing_authorization.strip() != LIVE_AUTHORIZATION_PHRASE:
+            out.append(f"LIVE_PUBLISHING_AUTHORIZATION must be exactly '{LIVE_AUTHORIZATION_PHRASE}'")
+        return out
+
     @model_validator(mode="after")
     def _guards(self) -> Settings:
-        if self.live_publishing_enabled:
-            raise ValueError(
-                "LIVE_PUBLISHING_ENABLED must stay false: no live provider adapter exists yet."
-            )
+        prod, mode = self.environment == "production", self.instagram_provider_mode
         if "*" in self.cors_origins:
             raise ValueError("CORS_ORIGINS must list explicit origins, not '*'.")
-        if self.environment == "production" and not self.cookie_secure:
+        if prod and not self.cookie_secure:
             raise ValueError("COOKIE_SECURE must be true in production.")
-        mode = self.instagram_provider_mode
-        if mode == "live":
-            raise ValueError(
-                "INSTAGRAM_PROVIDER_MODE=live is refused: the real Meta adapter is not enabled in this "
-                "phase (login product, Graph version, scopes and callback are unconfirmed)."
-            )
-        if mode == "simulated" and self.environment == "production":
+        if mode == "simulated" and prod:
             raise ValueError("INSTAGRAM_PROVIDER_MODE=simulated is not allowed when APP_ENV=production.")
-        has_live_creds = bool((self.meta_app_id or "").strip()) or bool(
-            self.meta_app_secret and self.meta_app_secret.get_secret_value().strip())
+        has_live_creds = bool((self.meta_app_id or "").strip()) or bool(_secret(self.meta_app_secret).strip())
         if mode == "simulated" and has_live_creds:
             raise ValueError(
                 "Simulated provider mode must not be combined with META_APP_ID / META_APP_SECRET. "
@@ -226,24 +355,39 @@ class Settings(BaseSettings):
             )
         if self.public_web_origin.rstrip("/") not in self.cors_origins:
             raise ValueError("PUBLIC_WEB_ORIGIN must be one of CORS_ORIGINS (the browser-facing web origin).")
+        if prod and not _https_origin(self.public_web_origin):
+            raise ValueError("PUBLIC_WEB_ORIGIN must be an https:// origin when APP_ENV=production.")
         if self.media_signing_key is not None and self.media_signing_key.get_secret_value() and (
                 self.media_signing_key.get_secret_value() == self.session_secret.get_secret_value()):
             raise ValueError("MEDIA_SIGNING_KEY must differ from SESSION_SECRET.")
-        if self.dispatch_fault_injection and self.environment == "production":
+        if self.dispatch_fault_injection and prod:
             raise ValueError("DISPATCH_FAULT_INJECTION is a test-only hook and is refused when APP_ENV=production.")
         if self.publish_simulation_enabled:
-            if self.environment == "production":
+            if prod:
                 raise ValueError("PUBLISH_SIMULATION_ENABLED is refused when APP_ENV=production.")
             if mode != "simulated":
                 raise ValueError("PUBLISH_SIMULATION_ENABLED requires INSTAGRAM_PROVIDER_MODE=simulated.")
             if self.storage_backend != "local":
-                raise ValueError("PUBLISH_SIMULATION_ENABLED requires STORAGE_BACKEND=local (R2 delivery is "
-                                 "unverified in this phase).")
+                raise ValueError("PUBLISH_SIMULATION_ENABLED requires STORAGE_BACKEND=local (the simulator only "
+                                 "fetches from the internal media origin).")
+        if prod and self.local_user_password is not None and self.local_user_password.get_secret_value():
+            raise ValueError("LOCAL_USER_PASSWORD is a development sample login and is refused when APP_ENV=production. "
+                             "Create the first administrator with `flipos create-admin`.")
+        if mode == "live":
+            problems = self.meta_problems()
+            if problems:
+                raise ValueError("INSTAGRAM_PROVIDER_MODE=live is not fully configured: " + "; ".join(problems) + ".")
+        if self.live_publishing_enabled:
+            problems = self.live_publish_problems()
+            if problems:
+                raise ValueError("LIVE_PUBLISHING_ENABLED=true is refused: " + "; ".join(problems) + ".")
         return self
 
     def publish_config_problem(self) -> str | None:
-        """Why simulated publishing must stay idle (None = it may run). Checked by the API, the sweep, the
-        worker at claim and again at the final gate. Off by default."""
+        """Why publishing must stay idle (None = it may run). Checked by the API, the sweep, the worker at
+        claim and again at the final gate. Off by default, for the simulator and for Instagram alike."""
+        if self.instagram_provider_mode == "live":
+            return self._live_problem_code()
         if not self.publish_simulation_enabled:
             return "publish_simulation_disabled"
         problem = self.dispatch_config_problem()
@@ -259,7 +403,6 @@ class Settings(BaseSettings):
             return "storage_backend_unsupported"
         if not self.media_internal_base_url.strip():
             return "media_internal_origin_missing"
-        from urllib.parse import urlsplit
         try:
             u = urlsplit(self.media_internal_base_url.strip())
             port = u.port
@@ -271,27 +414,27 @@ class Settings(BaseSettings):
             return "simulator_not_configured"
         return None
 
+    def _live_problem_code(self) -> str | None:
+        if not self.live_publishing_enabled:
+            return "live_publishing_disabled"
+        if self.live_publish_problems():
+            return "live_config_incomplete"
+        return self._dispatch_problem_code()
+
     def dispatch_config_problem(self) -> str | None:
         """Why the dispatch processes must stay idle (None = they may run). Checked at start and on every
-        loop: an invalid configuration idles the process with a visible reason instead of crash-looping."""
+        loop: an invalid configuration idles the process with a visible reason instead of crash-looping.
+        Live: nothing is prepared or handed off until real publishing is switched on, so a post can never be
+        moved past its schedule by a deployment that could not have published it."""
         if not self.dispatch_enabled:
             return "dispatch_disabled"
         if self.instagram_provider_mode == "disabled":
             return "provider_disabled"
-        if self.instagram_provider_mode != "simulated":
-            return "provider_mode_unsupported"  # live is refused at startup anyway
+        if self.instagram_provider_mode == "live":
+            return self._live_problem_code()
         if self.environment == "production":
             return "simulation_refused_in_production"
-        if self.dispatch_broker_url is None or not self.dispatch_broker_url.get_secret_value().strip():
-            return "broker_not_configured"
-        from urllib.parse import urlsplit
-        try:
-            parts = urlsplit(self.dispatch_broker_url.get_secret_value().strip())
-        except ValueError:
-            return "broker_not_configured"
-        if parts.scheme not in ("redis", "rediss") or not parts.hostname or not parts.password:
-            return "broker_not_configured"   # e.g. REDIS_PASSWORD missing: redis://:@redis:6379/0
-        return None
+        return self._dispatch_problem_code()
 
 
 @lru_cache

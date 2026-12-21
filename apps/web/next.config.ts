@@ -18,6 +18,16 @@ const config: NextConfig = {
       ignore: [/\/api\/instagram\/callback/, /\/api\/media\/uploads\/[^/]+\/content/, /\/api\/media\/delivery\//],
     },
   },
+  // Also set by Caddy on a server; needed here where the host provides HTTPS itself (Railway).
+  async headers() {
+    if (process.env.NODE_ENV !== "production") return [];
+    return [{ source: "/:path*", headers: [
+      { key: "Strict-Transport-Security", value: "max-age=31536000" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+    ] }];
+  },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${apiInternal}/api/:path*` }];
   },

@@ -30,7 +30,7 @@ from ..security import rate_limiter
 from ..settings import get_settings
 from . import clock, messages, signing
 from . import storage as st
-from .profiles import IMAGE_TYPES, VIDEO_TYPES
+from .profiles import AUDIO_TYPES, IMAGE_TYPES, VIDEO_TYPES
 
 log = logging.getLogger("flipos.media")
 LOCK_NS = 727003
@@ -52,6 +52,8 @@ def kind_for(content_type: str) -> str | None:
         return "IMAGE"
     if content_type in VIDEO_TYPES:
         return "VIDEO"
+    if content_type in AUDIO_TYPES:
+        return "AUDIO"
     return None
 
 
@@ -158,15 +160,16 @@ def _load(db: Session, ctx: ClientContext, upload_id: uuid.UUID, *, lock: bool =
 def _validate_request(body: UploadRequestIn) -> str:
     s = get_settings()
     kind = kind_for(body.content_type)
-    if kind is None:
+    if kind is None or (kind == "AUDIO") != (body.purpose == "AUDIO"):
         raise AppError(422, ErrorCode.UNSUPPORTED_TYPE, "This file type is not supported.",
                        fields=[FieldError(path="body.content_type", code="unsupported_type",
-                                          message="Upload a JPEG or PNG image, or an MP4 or MOV video.")])
+                                          message="Upload an MP3, WAV or M4A file." if body.purpose == "AUDIO"
+                                          else "Upload a JPEG or PNG image, or an MP4 or MOV video.")])
     if body.size == 0:
         msg, remedy = messages.rejection("empty_file")
         raise AppError(422, ErrorCode.MEDIA_REJECTED, msg,
                        fields=[FieldError(path="body.size", code="empty_file", message=remedy)])
-    limit = s.media_max_image_bytes if kind == "IMAGE" else s.media_max_video_bytes
+    limit = {"IMAGE": s.media_max_image_bytes, "VIDEO": s.media_max_video_bytes, "AUDIO": s.audio_max_bytes}[kind]
     if body.size > limit:
         raise AppError(422, ErrorCode.TOO_LARGE, f"This {kind.lower()} is larger than the {limit:,}-byte limit.",
                        fields=[FieldError(path="body.size", code="too_large",
@@ -328,6 +331,12 @@ def complete(db: Session, ctx: ClientContext, upload_id: uuid.UUID) -> UploadOut
         size = storage.stat(staging)
     except st.StorageError as e:
         raise _storage_error(e) from None
+    if size is None:   # another completion may have finished meanwhile and removed the staging object
+        db.expire_all()
+        up = _load(db, ctx, upload_id)
+        if up.status in ("RECEIVED", "VERIFYING", "READY", "REJECTED", "FAILED"):
+            return upload_out(db, up)
+        db.rollback()
     if size is None or size < declared:
         received = size or 0
         raise AppError(409, ErrorCode.UPLOAD_INCOMPLETE,
@@ -343,6 +352,10 @@ def complete(db: Session, ctx: ClientContext, upload_id: uuid.UUID) -> UploadOut
     except st.ObjectTooLarge:
         return _reject_now(db, ctx, upload_id, "too_large")
     except st.ObjectMissing:
+        db.expire_all()
+        up = _load(db, ctx, upload_id)
+        if up.status in ("RECEIVED", "VERIFYING", "READY", "REJECTED", "FAILED"):
+            return upload_out(db, up)   # another completion won: converge on its result
         raise AppError(409, ErrorCode.UPLOAD_INCOMPLETE, "No bytes arrived for this upload. Send the file again.",
                        details={"received_bytes": 0, "declared_bytes": declared, "retry": True}) from None
     except st.StorageError as e:

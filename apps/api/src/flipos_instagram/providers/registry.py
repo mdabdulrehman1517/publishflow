@@ -1,6 +1,6 @@
 """Chooses the provider adapter from configuration. No adapter exists in disabled mode, so no
-provider code path (and no HTTP client) can run. The live Meta adapter is not enabled in this phase;
-Settings already refuses INSTAGRAM_PROVIDER_MODE=live at startup, and this is a second guard."""
+provider code path (and no HTTP client) can run. Live mode builds only the Meta Facebook Login adapter; the
+simulator adapter can never be constructed in it (or in production, where Settings refuses the mode)."""
 
 from __future__ import annotations
 
@@ -33,11 +33,21 @@ def get_adapter() -> InstagramProviderAdapter:
     s = get_settings()
     if s.instagram_provider_mode == "disabled":
         raise ProviderDisabled()
-    if s.instagram_provider_mode != "simulated":
-        raise ProviderDisabled()  # live: refused (see module docstring)
     if _override is not None:
+        if _override.environment != s.instagram_provider_mode:
+            raise ProviderDisabled()   # never serve one environment's adapter in the other's mode
         return _override
     with _lock:
+        if _cached is not None and _cached.environment != s.instagram_provider_mode:
+            _cached = None
+        if _cached is None and s.instagram_provider_mode == "live":
+            if s.meta_problems():
+                raise ProviderError("config")
+            from .facebook import FacebookLoginAdapter, http_client
+            _cached = FacebookLoginAdapter(
+                http=http_client(timeout=s.provider_http_timeout_seconds), app_id=(s.meta_app_id or "").strip(),
+                app_secret=s.meta_app_secret.get_secret_value().strip(), version=s.publish_graph_version,
+                stories_enabled=s.instagram_stories_enabled)
         if _cached is None:
             if s.sim_client_secret is None or not s.sim_client_secret.get_secret_value():
                 raise ProviderError("config")

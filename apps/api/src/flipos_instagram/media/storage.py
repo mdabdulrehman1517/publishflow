@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlencode
 
-from ..settings import get_settings
+from ..settings import RAILWAY_BUCKET_ENDPOINT, get_settings
 from . import clock, signing
 
 KEY_RE = re.compile(r"^(staging|snapshots|assets)(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){2}"
@@ -270,7 +270,8 @@ def _map_os_error(e: OSError) -> StorageError:
 
 
 # --------------------------------------------------------------------------------------------------
-# R2: private bucket, S3-compatible presigned PUTs. Live behaviour is UNVERIFIED (stub-tested only).
+# R2: private bucket, S3-compatible presigned PUT and GET. Covered by stubbed tests; run `flipos r2-check` with the
+# company's credentials for the live verification.
 # --------------------------------------------------------------------------------------------------
 class R2Storage:
     backend = "r2"
@@ -278,7 +279,8 @@ class R2Storage:
     def __init__(self, *, account_id: str, access_key_id: str, secret_access_key: str, bucket: str,
                  endpoint: str | None = None, client=None) -> None:
         self.bucket = bucket
-        self.endpoint = endpoint or f"https://{account_id}.r2.cloudflarestorage.com"
+        self.endpoint = (endpoint or f"https://{account_id}.r2.cloudflarestorage.com").rstrip("/")
+        self.virtual_host = self.endpoint == RAILWAY_BUCKET_ENDPOINT
         self._client = client
         self._creds = (access_key_id, secret_access_key)
 
@@ -291,8 +293,12 @@ class R2Storage:
             self._client = boto3.client(
                 "s3", endpoint_url=self.endpoint, region_name="auto",
                 aws_access_key_id=self._creds[0], aws_secret_access_key=self._creds[1],
-                config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
-                              connect_timeout=3, read_timeout=15, retries={"max_attempts": 2}))
+                config=Config(signature_version="s3v4", s3={"addressing_style": "virtual" if self.virtual_host else "path"},
+                              connect_timeout=3, read_timeout=15, retries={"max_attempts": 2},
+                              # R2 does not need the SDK's newer default checksums, and a signed URL that names
+                              # one would make every browser upload fail.
+                              request_checksum_calculation="when_required",
+                              response_checksum_validation="when_required"))
         return self._client
 
     def _call(self, fn, **kw):
@@ -322,17 +328,32 @@ class R2Storage:
 
     def presign_get(self, *, asset_id, key, content_type, expires_at, base_url: str | None = None) -> str:
         if base_url is not None:
-            raise StorageMisconfigured("R2 delivery has no internal origin (unverified in this phase)")
+            raise StorageMisconfigured("R2 delivery has no internal origin")
         return self.client.generate_presigned_url(
             "get_object", HttpMethod="GET", ExpiresIn=self._ttl(expires_at),
-            Params={"Bucket": self.bucket, "Key": check_key(key), "ResponseContentType": content_type})
+            Params={"Bucket": self.bucket, "Key": check_key(key)})   # served with its stored Content-Type
 
-    def stat(self, key: str) -> int | None:
+    def object_url(self, key: str) -> str:
+        """The exact unsigned address of one object: what a signed link must start with."""
+        if self.virtual_host:
+            return f"https://{self.bucket}.{self.endpoint.removeprefix('https://')}/{check_key(key)}"
+        return f"{self.endpoint}/{self.bucket}/{check_key(key)}"
+
+    def head(self, key: str) -> tuple[int, str] | None:
+        """(size, content type) as stored, or None."""
         try:
             r = self._call(self.client.head_object, Bucket=self.bucket, Key=check_key(key))
         except ObjectMissing:
             return None
-        return int(r["ContentLength"])
+        return int(r["ContentLength"]), str(r.get("ContentType") or "")
+
+    def stat(self, key: str) -> int | None:
+        got = self.head(key)
+        return got[0] if got else None
+
+    def set_cors(self, rules: list[dict]) -> None:
+        """Needs an admin token; the application token normally cannot do this."""
+        self._call(self.client.put_bucket_cors, Bucket=self.bucket, CORSConfiguration={"CORSRules": rules})
 
     def copy_bounded(self, src: str, dst: str, max_bytes: int) -> int:
         size = self.stat(src)
@@ -357,14 +378,21 @@ class R2Storage:
         fd, tmp = tempfile.mkstemp(prefix="r2-", dir=scratch)
         path = Path(tmp)
         try:
-            r = self._call(self.client.get_object, Bucket=self.bucket, Key=check_key(key))
             total = 0
             with os.fdopen(fd, "wb") as f:
-                for chunk in r["Body"].iter_chunks(CHUNK):
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise ObjectTooLarge()
-                    f.write(chunk)
+                r = self._call(self.client.get_object, Bucket=self.bucket, Key=check_key(key))
+                try:
+                    for chunk in r["Body"].iter_chunks(CHUNK):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise ObjectTooLarge()
+                        f.write(chunk)
+                except StorageError:
+                    raise
+                except OSError as e:
+                    raise _map_os_error(e) from None
+                except Exception:       # the SDK's own read/timeout errors: temporary, and never echoed
+                    raise StorageUnavailable() from None
             yield path
         finally:
             path.unlink(missing_ok=True)
@@ -402,7 +430,7 @@ def _cached_storage(backend: str, root: str, base: str, account: str, key_id: st
                     endpoint: str) -> Storage:
     s = get_settings()
     if backend == "r2":
-        secret = s.r2_secret_access_key.get_secret_value() if s.r2_secret_access_key else ""
+        secret = s.r2_secret_access_key.get_secret_value().strip() if s.r2_secret_access_key else ""
         return R2Storage(account_id=account, access_key_id=key_id, secret_access_key=secret, bucket=bucket,
                          endpoint=endpoint or None)
     return LocalStorage(Path(root), base)
@@ -421,16 +449,18 @@ def get_storage() -> Storage:
     if _override is not None:
         return _override
     s = get_settings()
-    if s.storage_backend == "r2":
-        secret = s.r2_secret_access_key.get_secret_value().strip() if s.r2_secret_access_key else ""
-        missing = [n for n, v in (("R2_ACCOUNT_ID", s.r2_account_id), ("R2_ACCESS_KEY_ID", s.r2_access_key_id),
-                                  ("R2_SECRET_ACCESS_KEY", secret), ("R2_BUCKET", s.r2_bucket))
-                   if not (v or "").strip()]
-        if missing:
-            raise StorageMisconfigured()  # fail closed: never fall back to local disk
+    if s.storage_backend == "r2" and s.r2_problems():
+        raise StorageMisconfigured()  # fail closed: never fall back to local disk
     return _cached_storage(s.storage_backend, str(s.media_root), s.media_public_base_url,
-                           s.r2_account_id or "", s.r2_access_key_id or "", s.r2_bucket or "",
-                           s.r2_endpoint or "")
+                           (s.r2_account_id or "").strip(), (s.r2_access_key_id or "").strip(),
+                           (s.r2_bucket or "").strip(), (s.r2_endpoint or "").strip())
+
+
+def browser_cors_rules(web_origin: str) -> list[dict]:
+    """What the bucket must allow: the web app may PUT with a Content-Type, nothing else. Reads never happen
+    cross-origin (previews come through the API; Meta is a server)."""
+    return [{"AllowedOrigins": [web_origin.rstrip("/")], "AllowedMethods": ["PUT"],
+             "AllowedHeaders": ["Content-Type"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600}]
 
 
 def storage_status() -> tuple[str, str]:

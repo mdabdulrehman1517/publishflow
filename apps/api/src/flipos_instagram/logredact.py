@@ -12,7 +12,7 @@ import re
 
 SENSITIVE_PARAMS = (
     "code", "state", "access_token", "refresh_token", "token", "client_secret", "code_verifier",
-    "code_challenge", "fb_exchange_token", "signed_request", "id_token", "password",
+    "code_challenge", "fb_exchange_token", "input_token", "appsecret_proof", "signed_request", "id_token", "password",
     # Prompt 3: media capabilities (local HMAC) and S3/R2 presigned query strings
     "sig", "signature", "exp", "X-Amz-Signature", "X-Amz-Credential", "X-Amz-Security-Token", "AWSAccessKeyId",
     "X-Amz-Date", "Expires",

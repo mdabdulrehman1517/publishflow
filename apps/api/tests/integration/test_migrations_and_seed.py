@@ -93,7 +93,7 @@ def test_blank_database_upgrade_matches_models_and_second_upgrade_preserves_rows
         pgtest.drop_database(name)
 
 
-HEAD = "0006"
+HEAD = "0007"
 EXPECTED_CHECKS = {
     "ck_instagram_connections_status_valid", "ck_instagram_connections_environment_valid",
     "ck_instagram_connections_seed_rows_are_synthetic", "ck_instagram_connections_identity_namespace",
@@ -523,9 +523,9 @@ def _t6_24_upgrade_0005_to_0006(eng, url) -> None:
         tables = _tables_at(c)
         before = _fingerprint(c, tables)
     assert not any(t.startswith("publish_") and t != "publish_audit_logs" for t in tables)
-    pgtest.upgrade(url)                                       # 0005 -> 0006 (head)
+    pgtest.upgrade(url, "0006")                               # 0005 -> 0006
     with eng.connect() as c:
-        assert c.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+        assert c.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
         assert _fingerprint(c, tables) == before, "0005 -> 0006 changed existing rows"
         # nothing was authorized retroactively: the historical handoff stays a record, never sent
         assert c.scalar(text("SELECT count(*) FROM scheduled_posts WHERE publish_mode IS NOT NULL OR "
@@ -535,16 +535,15 @@ def _t6_24_upgrade_0005_to_0006(eng, url) -> None:
                   "publish_quota_reservations"):
             assert c.scalar(text(f"SELECT count(*) FROM {t}")) == 0, t
         triggers = {r[0] for r in c.execute(text("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal"))}
-        diff = compare_metadata(MigrationContext.configure(c, opts={"compare_type": True}), Base.metadata)
-    assert diff == [], f"models and migrations disagree after 0005 -> 0006: {diff}"
     assert {"trg_scheduled_posts_publish_barrier", "trg_publish_intents_guard"} <= triggers, triggers
-    pgtest.upgrade(url)                                       # repeat: no-op
+    pgtest.upgrade(url, "0006")                               # repeat: no-op
     with eng.connect() as c:
         assert _fingerprint(c, tables) == before
     pgtest.downgrade(url, "0005")                             # no publish state: reversible
     with eng.connect() as c:
         assert _fingerprint(c, tables) == before
-    pgtest.upgrade(url)
+    pgtest.upgrade(url, "0006")
+    _upgrade_0006_to_0007(eng, url)
     with eng.begin() as c:   # any publish state makes the rollback refuse (it would drop evidence)
         c.execute(text("INSERT INTO publish_quota_observations (provider_environment, provider_account_id, outcome, "
                        "observed_at) VALUES ('simulated', 'sim:1', 'quota_unavailable', now())"))
@@ -554,9 +553,37 @@ def _t6_24_upgrade_0005_to_0006(eng, url) -> None:
         assert _fingerprint(c, tables) == before
 
 
+def _upgrade_0006_to_0007(eng, url) -> None:
+    """The same seeded data through 0007 (live mode, audio): unchanged, nothing authorized, reversible until used."""
+    with eng.connect() as c:
+        tables = _tables_at(c)
+        before = _fingerprint(c, tables)
+    pgtest.upgrade(url)
+    with eng.connect() as c:
+        assert c.scalar(text("SELECT version_num FROM alembic_version")) == HEAD
+        assert c.scalar(text("SELECT count(*) FROM scheduled_posts WHERE publish_mode IS NOT NULL")) == 0
+        assert c.scalar(text("SELECT count(*) FROM post_revisions WHERE audio IS NOT NULL")) == 0
+        diff = compare_metadata(MigrationContext.configure(c, opts={"compare_type": True}), Base.metadata)
+    assert diff == [], f"models and migrations disagree after 0006 -> 0007: {diff}"
+    pgtest.downgrade(url, "0006")
+    with eng.connect() as c:
+        assert _fingerprint(c, tables) == before, "0006 -> 0007 -> 0006 changed existing rows"
+    pgtest.upgrade(url)
+    with eng.begin() as c:
+        client, user = c.execute(text("SELECT client_id, user_id FROM memberships LIMIT 1")).one()
+        c.execute(text("INSERT INTO media_uploads (client_id, created_by_user_id, purpose, declared_content_type, "
+                       "declared_size, reserved_bytes, staging_key, expires_at) VALUES (:c, :u, 'AUDIO', 'audio/mpeg', 10, 10, 's/x', now())"),
+                  {"c": client, "u": user})
+    with pytest.raises(Exception, match="refused"):          # audio choices would be lost
+        pgtest.downgrade(url, "0006")
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM media_uploads WHERE purpose = 'AUDIO'"))
+    pgtest.downgrade(url, "0006")
+
+
 # Convention for later phases: add a test here that upgrades a scratch DB to the PREVIOUS head,
 # inserts representative seeded rows, then upgrades to the new head and asserts the rows survive.
-# 0001 -> 0002, 0002 -> 0003, 0003 -> 0004, 0004 -> 0005 and 0005 -> 0006 (T6-24) are covered above.
+# 0001 -> 0002, 0002 -> 0003, 0003 -> 0004, 0004 -> 0005, 0005 -> 0006 (T6-24) and 0006 -> 0007 are covered above.
 def test_previous_revision_upgrade_hook_is_ready():
     from alembic.config import Config
     from alembic.script import ScriptDirectory

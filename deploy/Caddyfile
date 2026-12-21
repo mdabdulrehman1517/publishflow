@@ -1,0 +1,28 @@
+# HTTPS certificates are obtained and renewed automatically for PUBLIC_DOMAIN. No access log: callback and media links
+# carry one-time codes and signatures.
+{
+	admin off
+}
+
+{$PUBLIC_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	# development-only and internal routes never leave the server
+	@internal path /health/* /docs* /redoc* /openapi.json /api/docs* /api/openapi.json /api/provider-events/*
+	respond @internal 404
+	request_body {
+		max_size 110MB
+	}
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

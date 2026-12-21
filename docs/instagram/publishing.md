@@ -108,6 +108,11 @@ Removed in Prompt 6: every client-assertion transition (`reconcile_published`, `
 - Any mutation (edit, schedule, reschedule, approve, cancel, unschedule, resolve) on a post with a committed
   intent returns `409 publish_in_flight` with `details.intent_committed_at`.
 
+## Real publishing
+
+The same state machine publishes to real accounts when a server runs with `INSTAGRAM_PROVIDER_MODE=live` and all of the live
+switches: see [live-meta.md](live-meta.md). `publish_mode` is then `live`, and a published post also has a `permalink`.
+
 ## Simulator (local only)
 
 Routes under `/sim-graph/v27.0/`: `POST /{account}/media`, `GET /{account}/content_publishing_limit`,

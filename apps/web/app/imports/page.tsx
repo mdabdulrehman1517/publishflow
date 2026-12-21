@@ -7,17 +7,46 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { modeBadge } from "@/lib/mode";
 import AppShell, { useApp } from "@/components/AppShell";
+import { Icon, PostThumb } from "@/components/ui";
 import { api, ApiError, newIdempotencyKey } from "@/lib/api";
 import { declaredType, formatBytes, putFile, type Upload } from "@/lib/media";
 import {
-  CSV_HEADER, OUTCOME_LABELS, pendingCommit, runBounded, SIM_BADGE, toCsv,
+  CSV_HEADER, OUTCOME_LABELS, pendingCommit, runBounded, toCsv,
   type Batch, type Preview, type PreviewRow,
 } from "@/lib/schedule";
 
 const UPLOAD_CONCURRENCY = 3;
 type FileState = { name: string; size: number; state: "waiting" | "uploading" | "verifying" | "ready" | "rejected" | "failed"; percent: number; assetId?: string; error?: string };
 type Step = "select" | "review" | "done";
+
+const STEPS: [Step, string][] = [["select", "Upload files"], ["review", "Review rows"], ["done", "Receipt"]];
+function Steps({ step }: { step: Step }) {
+  const at = STEPS.findIndex(([s]) => s === step);
+  return (
+    <ol className="mt-5 flex flex-wrap items-center gap-2 text-sm" aria-label="Import progress">
+      {STEPS.map(([s, label], i) => (
+        <li key={s} aria-current={i === at ? "step" : undefined} className={`flex items-center gap-2 ${i === at ? "font-semibold text-brand-700" : i < at ? "text-zinc-700" : "text-zinc-400"}`}>
+          {i > 0 && <span aria-hidden="true" className="h-px w-8 bg-zinc-300" />}
+          <span className={`flex h-6 w-6 items-center justify-center rounded-full text-xs ${i <= at ? "bg-brand-600 text-white" : "bg-zinc-200 text-zinc-600"}`}>{i < at ? <Icon name="check" className="h-3.5 w-3.5" /> : i + 1}</span>{label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Tiles({ items }: { items: [string, number, string][] }) {
+  return (
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {items.map(([label, n, color]) => (
+        <div key={label} className="card px-4 py-3"><dt className="text-xs text-zinc-500">{label}</dt><dd className={`text-2xl font-semibold tabular-nums ${n > 0 ? color : "text-zinc-400"}`}>{n}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
+const DROP = "flex cursor-pointer flex-col items-center rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50/60 p-6 text-center hover:border-brand-400 focus-within:border-brand-500";
 
 function Wizard() {
   const { client } = useApp();
@@ -174,59 +203,71 @@ function Wizard() {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-lg font-semibold">Import a month</h1>
-        <span data-testid="sim-only" className="rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900">{SIM_BADGE}</span>
+        <h1 className="text-2xl font-semibold tracking-tight">Import a month</h1>
+        <span data-testid="sim-only" className="pill bg-amber-50 text-amber-900">{modeBadge()}</span>
       </div>
-      {!canImport && <p className="mt-2 text-sm text-stone-600">Your role can view imports but not create them.</p>}
+      <p className="mt-1 text-sm text-zinc-600">Plan a whole month in a spreadsheet, check every row, then schedule it in one step.</p>
+      <Steps step={step} />
+      {!canImport && <p className="mt-2 text-sm text-zinc-600">Your role can view imports but not create them.</p>}
       {msg && <p role={msg.kind === "ok" ? "status" : "alert"} data-testid="import-msg"
-        className={`mt-3 text-sm ${msg.kind === "ok" ? "text-green-800" : msg.kind === "warn" ? "text-amber-800" : "text-red-700"}`}>{msg.text}</p>}
+        className={`mt-4 rounded-lg p-3 text-sm ${msg.kind === "ok" ? "bg-teal-50 text-teal-900" : msg.kind === "warn" ? "bg-amber-50 text-amber-900" : "bg-red-50 text-red-800"}`}>{msg.text}</p>}
       {uncertain && (
         <div className="mt-2 flex gap-2 text-sm">
-          <button onClick={() => void checkReceipt(uncertain)} className="rounded border px-2 py-1" data-testid="check-receipt">Check result</button>
-          <button onClick={() => void commit(uncertain)} className="rounded border px-2 py-1">Retry with the same key</button>
+          <button onClick={() => void checkReceipt(uncertain)} className="btn btn-sm" data-testid="check-receipt">Check result</button>
+          <button onClick={() => void commit(uncertain)} className="btn btn-sm">Retry with the same key</button>
         </div>
       )}
 
       {step === "select" && canImport && (
         <section className="mt-4 space-y-3 text-sm">
-          <p>1. <a className="underline" href={`/api/clients/${cid}/imports/template.csv`} download data-testid="template-link">Download the CSV template</a>{" "}
-            (columns: <code className="text-xs">{CSV_HEADER.join(", ")}</code>). Name each file exactly as uploaded; separate carousel files with |.</p>
-          <label className="block">2. CSV file:{" "}
-            <input type="file" accept=".csv,text/csv" data-testid="csv-input" onChange={async (e) => {
+          <div className="card flex flex-wrap items-center gap-4 p-5">
+          <p className="min-w-0 flex-1"><strong className="block font-semibold">1. Start from the template</strong>
+            <span className="text-zinc-600">Name each file exactly as uploaded; separate carousel files with |.</span>
+            <code className="mt-1 block text-xs break-words text-zinc-500">{CSV_HEADER.join(", ")}</code></p>
+          <a className="btn" href={`/api/clients/${cid}/imports/template.csv`} download data-testid="template-link"><Icon name="download" />Download CSV template</a>
+          </div>
+          <div className="card grid gap-4 p-5 sm:grid-cols-2">
+          <label className={DROP}><Icon name="posts" className="mb-2 h-6 w-6 text-brand-600" /><strong className="font-semibold">2. Choose the CSV file</strong>
+            <span className="mt-1 text-xs text-zinc-500" data-testid="csv-name">{csvName ?? "UTF-8, one post per row"}</span>
+            <input type="file" className="sr-only" accept=".csv,text/csv" data-testid="csv-input" onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
               setCsvName(f.name);
               setCsvText(await f.text());
             }} />
           </label>
-          <label className="block">3. Media files (each uploads on its own, {UPLOAD_CONCURRENCY} at a time):{" "}
-            <input type="file" multiple accept="image/jpeg,image/png,video/mp4,video/quicktime" data-testid="media-input"
+          <label className={DROP}><Icon name="image" className="mb-2 h-6 w-6 text-brand-600" /><strong className="font-semibold">3. Choose the media files</strong>
+            <span className="mt-1 text-xs text-zinc-500">{files.length ? `${files.filter((f) => f.state === "ready").length} of ${files.length} verified` : `JPEG, PNG, MP4 or MOV, uploaded ${UPLOAD_CONCURRENCY} at a time`}</span>
+            <input type="file" multiple className="sr-only" accept="image/jpeg,image/png,video/mp4,video/quicktime" data-testid="media-input"
               onChange={(e) => { if (e.target.files?.length) void uploadAll(Array.from(e.target.files)); e.target.value = ""; }} />
           </label>
+          </div>
           {files.length > 0 && (
-            <ul className="rounded border border-stone-200 bg-white text-xs" data-testid="import-files">
+            <ul className="card max-h-72 divide-y divide-zinc-100 overflow-y-auto text-xs" data-testid="import-files">
               {files.map((f, i) => (
-                <li key={i} className="flex gap-2 px-2 py-0.5" data-state={f.state}>
+                <li key={i} className="flex gap-3 px-4 py-2" data-state={f.state}>
                   <span className="flex-1 truncate">{f.name}</span><span>{formatBytes(f.size)}</span>
-                  <span>{f.state === "uploading" ? `${Math.round(f.percent)}%` : f.state}{f.error ? `: ${f.error}` : ""}</span>
+                  <span className={f.state === "ready" ? "text-teal-800" : f.state === "rejected" || f.state === "failed" ? "text-red-700" : "text-zinc-500"}>{f.state === "uploading" ? `${Math.round(f.percent)}%` : f.state}{f.error ? `: ${f.error}` : ""}</span>
                 </li>
               ))}
             </ul>
           )}
           <button disabled={!csvText || uploading || busy} onClick={() => void runPreview()} data-testid="preview-btn"
-            className="rounded bg-stone-900 px-3 py-1.5 text-white disabled:opacity-40">4. Preview (creates nothing)</button>
+            className="btn btn-primary">4. Preview (creates nothing)</button>
         </section>
       )}
 
       {step === "review" && preview && (
         <section className="mt-4 space-y-3 text-sm" data-testid="preview">
-          <p data-testid="preview-counts">
+          <Tiles items={[["To import", preview.counts.create, "text-brand-700"], ["Unchanged", preview.counts.unchanged, "text-zinc-800"],
+            ["Kept as edited or cancelled", preview.counts.kept_cancelled + preview.counts.kept_edited, "text-zinc-800"], ["Rejected (need a fix)", preview.counts.errors, "text-red-700"]]} />
+          <p data-testid="preview-counts" className="text-xs text-zinc-600">
             {preview.counts.rows} rows · {preview.counts.create} to schedule · {preview.counts.unchanged} unchanged ·{" "}
             {preview.counts.kept_cancelled + preview.counts.kept_edited} kept · <strong>{preview.counts.errors} with errors</strong> ·{" "}
             {preview.counts.warnings} with warnings · posts created so far: {preview.posts_created}
           </p>
           {preview.counts.errors > 0 && (
-            <p><a className="underline" href={`/api/clients/${cid}/imports/previews/${preview.id}/errors.csv`} download>Download problems (CSV)</a></p>
+            <p><a className="link" href={`/api/clients/${cid}/imports/previews/${preview.id}/errors.csv`} download>Download problems (CSV)</a></p>
           )}
           {ambiguous.map(({ row, p }) => (
             <label key={`${row.row}${p.field}`} className="block">Row {row.row}: which “{row.media.find((m) => `asset_names[${m.position}]` === p.field)?.name}”?{" "}
@@ -238,22 +279,30 @@ function Wizard() {
               </select>
             </label>
           ))}
-          <div className="max-h-[32rem] overflow-auto rounded border border-stone-200 bg-white">
-            <table className="w-full text-xs" data-testid="preview-table">
-              <thead className="sticky top-0 bg-stone-100 text-left">
-                <tr><th className="p-1">Row</th><th>ID</th><th>Result</th><th>Format · media (order)</th><th>Local time</th><th>UTC</th><th>Caption</th><th>Problems / fixes</th></tr>
+          <div className="card max-h-[34rem] overflow-auto">
+            <table className="w-full min-w-[960px] text-xs [&_td]:px-2.5 [&_td]:py-2 [&_th]:px-2.5 [&_th]:py-2 [&_th]:font-medium" data-testid="preview-table">
+              <thead className="sticky top-0 z-10 bg-zinc-100 text-left text-zinc-600">
+                <tr><th>Row</th><th>ID</th><th>Result</th><th>Format · media (order)</th><th>Local time</th><th>UTC</th><th>Caption</th><th>Problems / fixes</th></tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.row} data-testid="preview-row" data-outcome={r.outcome} className={`border-t align-top ${r.problems.length ? "bg-red-50" : r.warnings.length ? "bg-amber-50" : ""}`}>
-                    <td className="p-1">{r.row}</td>
+                  <tr key={r.row} data-testid="preview-row" data-outcome={r.outcome} className={`border-t border-zinc-200 align-top ${r.problems.length ? "bg-red-50" : r.warnings.length ? "bg-amber-50" : ""}`}>
+                    <td>{r.row}</td>
                     <td className="font-mono">{r.external_id}</td>
-                    <td>{OUTCOME_LABELS[r.outcome]}</td>
-                    <td>{r.format} · {r.media.map((m) => `${m.position}. ${m.name}`).join(", ")}</td>
+                    <td className={`font-medium ${r.outcome === "error" ? "text-red-800" : r.outcome === "create" ? "text-brand-700" : "text-zinc-600"}`}>{OUTCOME_LABELS[r.outcome]}</td>
+                    <td>
+                      {r.media.some((m) => m.asset_id) && (
+                        <span className="mb-1 flex gap-1">{r.media.filter((m) => m.asset_id).map((m) => (
+                          <PostThumb key={m.position} clientId={cid} className="h-9 w-9 rounded-md" post={{ format: null, media: [{
+                            position: m.position, asset_id: m.asset_id!, status: "READY", kind: m.kind === "VIDEO" ? "VIDEO" : "IMAGE", content_type: "", byte_size: 0,
+                            width: null, height: null, rotation: null, duration_ms: null, converted_from: null, display_filename: m.name }] }} />
+                        ))}</span>
+                      )}
+                      {r.format} · {r.media.map((m) => `${m.position}. ${m.name}`).join(", ")}</td>
                     <td>{r.local ? `${r.local.local_date} ${r.local.local_time} ${r.local.timezone} (UTC${r.local.utc_offset})` : `${r.raw.local_date} ${r.raw.local_time}`}</td>
                     <td className="font-mono">{r.utc ?? "—"}</td>
                     <td className="max-w-48 whitespace-pre-wrap">{r.caption.slice(0, 120)}{r.caption.length > 120 ? "…" : ""}
-                      <span className="block text-stone-500">{r.caption_stats.characters} chars · {r.caption_stats.hashtags} tags</span></td>
+                      <span className="block text-zinc-500">{r.caption_stats.characters} chars · {r.caption_stats.hashtags} tags</span></td>
                     <td>
                       {[...r.problems, ...r.warnings].map((p, k) => (
                         <span key={k} className={`block ${p.severity === "error" ? "text-red-800" : "text-amber-800"}`}>
@@ -261,13 +310,13 @@ function Wizard() {
                         </span>
                       ))}
                       {r.problems.length > 0 && !editing[r.row] && (
-                        <button className="underline" onClick={() => setEditing({ ...editing, [r.row]: { ...r.raw } })}>Correct this row</button>
+                        <button className="link" onClick={() => setEditing({ ...editing, [r.row]: { ...r.raw } })}>Correct this row</button>
                       )}
                       {editing[r.row] && (
                         <span className="mt-1 block space-y-0.5">
                           {CSV_HEADER.map((h) => (
                             <label key={h} className="block">{h}{" "}
-                              <input aria-label={`Row ${r.row} ${h}`} value={editing[r.row][h] ?? ""} className="w-40 rounded border px-1"
+                              <input aria-label={`Row ${r.row} ${h}`} value={editing[r.row][h] ?? ""} className="input w-44 px-1.5 py-0.5 text-xs"
                                 onChange={(e) => setEditing({ ...editing, [r.row]: { ...editing[r.row], [h]: e.target.value } })} />
                             </label>
                           ))}
@@ -280,13 +329,13 @@ function Wizard() {
             </table>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button onClick={() => setStep("select")} className="rounded border px-3 py-1.5">Back: add files</button>
-            <button disabled={busy} onClick={applyEdits} data-testid="repreview-btn" className="rounded border px-3 py-1.5">
+            <button onClick={() => setStep("select")} className="btn">Back: add files</button>
+            <button disabled={busy} onClick={applyEdits} data-testid="repreview-btn" className="btn">
               Apply corrections and preview again
             </button>
           </div>
           {preview.can_commit ? (
-            <div className="rounded border border-stone-300 bg-white p-3" data-testid="confirm-box">
+            <div className="card border-brand-200 p-5" data-testid="confirm-box">
               <p>Destination: <strong>@{preview.destination.handle}</strong> ({preview.destination.environment} account, connection generation {preview.destination.connection_generation}).</p>
               <p>{preview.counts.create} new posts will be saved as <strong>{preview.status_after_commit}</strong>{preview.requires_approval ? " (each needs approval)" : ""}; {preview.counts.unchanged + preview.counts.kept_cancelled + preview.counts.kept_edited} existing posts stay as they are. Review expires {preview.expires_at}.</p>
               <label className="mt-2 flex items-center gap-2">
@@ -294,7 +343,7 @@ function Wizard() {
                 I reviewed the rows, local times and destination.
               </label>
               <button disabled={!confirmed || busy || !!uncertain} onClick={() => void commit()} data-testid="commit-btn"
-                className="mt-2 rounded bg-stone-900 px-3 py-1.5 text-white disabled:opacity-40">Confirm and schedule {preview.counts.selected} rows</button>
+                className="btn btn-primary mt-3">Confirm and schedule {preview.counts.selected} rows</button>
             </div>
           ) : (
             <p className="text-red-800" data-testid="cannot-commit">Fix the rows marked in red, then preview again. Nothing has been scheduled.</p>
@@ -303,11 +352,12 @@ function Wizard() {
       )}
 
       {step === "done" && batch && (
-        <section className="mt-4 text-sm" data-testid="receipt">
-          <p><strong>Receipt</strong> {batch.id}</p>
+        <section className="card mt-4 space-y-3 p-5 text-sm" data-testid="receipt">
+          <p className="font-mono text-xs text-zinc-500"><strong className="font-sans text-sm text-zinc-900">Receipt</strong> {batch.id}</p>
+          <Tiles items={[["Rows in file", batch.counts.rows, "text-zinc-800"], ["Imported", batch.counts.created, "text-brand-700"], ["Unchanged", batch.counts.unchanged, "text-zinc-800"], ["Kept", batch.counts.kept, "text-zinc-800"]]} />
           <p data-testid="receipt-counts">{batch.counts.rows} rows: {batch.counts.created} created, {batch.counts.unchanged} unchanged, {batch.counts.kept} kept.</p>
           <p>Destination: {batch.destination.environment} account (generation {batch.destination.connection_generation}). Committed {batch.committed_at}.</p>
-          <p className="mt-2"><Link className="underline" href="/schedule">Open the schedule list</Link></p>
+          <p className="flex gap-2"><Link className="btn btn-primary" href="/calendar">Open calendar</Link><Link className="btn" href="/schedule">Open the schedule list</Link></p>
         </section>
       )}
     </>

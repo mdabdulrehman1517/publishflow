@@ -26,6 +26,7 @@ from ..media.uploads import lock_client
 from ..models import InstagramConnection, PostMediaItem, PostRevision, PublishAuditLog, ScheduledPost, UploadAsset
 from ..scheduling import timeresolve
 from ..schemas import DestinationOut, DraftOut, ScheduleViewOut
+from ..settings import get_settings
 from .connections import live_connection
 
 
@@ -104,6 +105,8 @@ def to_out(post: ScheduledPost, rev: PostRevision, ctx: ClientContext,
         format=rev.format,
         media=attach.media_out(items),
         media_check=attach.evaluate(rev.format, items),
+        audio=rev.audio,
+        simulation_only=not get_settings().live_publishing_enabled,
     )
 
 
@@ -230,6 +233,8 @@ def update_draft(
     fmt: str | None = None,
     fmt_given: bool = False,
     media: list[uuid.UUID] | None = None,
+    audio: dict | None = None,
+    audio_given: bool = False,
 ) -> DraftOut:
     ctx.require("post.update")
     # Before the revision check, so purge, attach, scheduling and imports serialize per client.
@@ -290,10 +295,12 @@ def update_draft(
         assets = attach.resolve(db, ctx.client.id, new_format, new_media)  # re-evaluates EVERY attachment
     else:
         assets = [a for _, a in attach.items_for_revision(db, ctx.client.id, prev.id)]
+    new_audio = _next_audio(db, ctx, post.id, prev.audio, audio, audio_given, new_format, [a.id for a in assets])
     status_values: dict = {}
     to_status = post.status
     if post.status in {s.value for s in SCHEDULED_EDIT_STATUSES}:
-        to_status, status_values = _revalidate_scheduled_edit(db, ctx, post, prev, caption, new_format, assets)
+        to_status, status_values = _revalidate_scheduled_edit(db, ctx, post, prev, caption, new_format, assets,
+                                                               new_audio)
     if status_values:
         # The old generation's queued/claimed work can never complete now; close it in this transaction.
         supersede_open_actions(db, post.id, ctx.client.id, "post_edited")
@@ -318,6 +325,7 @@ def update_draft(
             local_wall_time=prev.local_wall_time,
             utc_offset_minutes=prev.utc_offset_minutes,
             profile_version=PROFILE_VERSION,
+            audio=new_audio,
             created_by_user_id=ctx.user.id,
         )
         .returning(PostRevision)
@@ -331,13 +339,31 @@ def update_draft(
     return _out(db, post, rev, ctx)
 
 
+def _next_audio(db: Session, ctx: ClientContext, post_id: uuid.UUID, current: dict | None, choice: dict | None,
+                given: bool, fmt: str | None, asset_ids: list[uuid.UUID]) -> dict | None:
+    """The audio of the new revision. An explicit choice is validated. Otherwise the current one is kept while it still
+    fits the media and format; when the media changed, the post goes back to the sound of its own media."""
+    from .audio import audio_problems, resolve_choice
+    if not given and current is None:
+        return None
+    conn = live_connection(db, ctx.client.id)
+    if given:
+        return resolve_choice(db, ctx, post_id, choice, fmt, asset_ids, conn)
+    if current and current.get("mode") == "instagram":
+        # Kept even while it is unavailable: scheduling refuses it with the reason instead of dropping it silently.
+        return current if fmt == "REEL" else None
+    return None if audio_problems(db, client_id=ctx.client.id, post_id=post_id, audio=current, fmt=fmt,
+                                  asset_ids=asset_ids, conn=conn, check_open=False) else current
+
+
 def _revalidate_scheduled_edit(db: Session, ctx: ClientContext, post: ScheduledPost, prev: PostRevision,
-                               caption: str, fmt: str | None, assets: list[UploadAsset]) -> tuple[str, dict]:
+                               caption: str, fmt: str | None, assets: list[UploadAsset],
+                               audio: dict | None = None) -> tuple[str, dict]:
     """An edit to a saved schedule must still be schedulable to the SAME destination identity and
     generation. It gets a new schedule generation and loses any approval; review-required clients go
     back to AWAITING_APPROVAL. Raises (nothing written) when the edited post would not be valid."""
     from ..scheduling import clock
-    from ..scheduling.service import full_problems, problems_error
+    from ..scheduling.service import audio_state, full_problems, problems_error
 
     conn = live_connection(db, ctx.client.id, for_update=True)
     if conn is None or conn.id != post.target_connection_id or conn.provider_account_id != post.target_account_id \
@@ -345,7 +371,8 @@ def _revalidate_scheduled_edit(db: Session, ctx: ClientContext, post: ScheduledP
         raise AppError(409, ErrorCode.TARGET_CHANGED, "The destination account changed or was disconnected since "
                        "this post was scheduled. Reschedule it to confirm the destination before editing.")
     problems = [p for p in full_problems(conn=conn, fmt=fmt, caption=caption, assets=assets, utc=prev.scheduled_at,
-                                         now=clock.db_now(db)) if p.severity == "error"]
+                                         now=clock.db_now(db),
+                                         audio=audio_state(db, ctx, post, audio, fmt, assets, conn)) if p.severity == "error"]
     if problems:
         raise problems_error(problems, "This change would make the scheduled post invalid. Nothing was changed.")
     # Work already held by the dispatcher (queued, preparing, prepared, retry wait) starts over from PENDING:
@@ -363,12 +390,12 @@ def _revalidate_scheduled_edit(db: Session, ctx: ClientContext, post: ScheduledP
         next_action_at=post.scheduled_at if to_status == "PENDING" else None)
 
 
-def _revalidate_reentry(db: Session, ctx: ClientContext, rev: PostRevision) -> dict:
+def _revalidate_reentry(db: Session, ctx: ClientContext, post: ScheduledPost, rev: PostRevision) -> dict:
     """A draft that already carries a reviewed time and destination (e.g. after unschedule) re-enters a
     schedule only if the SAME destination identity and generation are still connected and everything
     else still validates against database time. A different destination needs the schedule endpoint."""
     from ..scheduling import clock
-    from ..scheduling.service import _current_assets, full_problems, problems_error
+    from ..scheduling.service import _current_assets, audio_state, full_problems, problems_error
 
     conn = live_connection(db, ctx.client.id, for_update=True)
     if conn is None or conn.id != rev.target_connection_id or conn.provider_account_id != rev.target_account_id \
@@ -377,7 +404,8 @@ def _revalidate_reentry(db: Session, ctx: ClientContext, rev: PostRevision) -> d
                        "Schedule the post again to review the destination.")
     assets = _current_assets(db, ctx, rev)
     problems = [p for p in full_problems(conn=conn, fmt=rev.format, caption=rev.composed_text, assets=assets,
-                                         utc=rev.scheduled_at, now=clock.db_now(db)) if p.severity == "error"]
+                                         utc=rev.scheduled_at, now=clock.db_now(db),
+                                         audio=audio_state(db, ctx, post, rev.audio, rev.format, assets, conn)) if p.severity == "error"]
     if problems:
         raise problems_error(problems, "This post is not ready to be scheduled. Nothing was changed.")
     return dict(scheduled_revision_no=rev.revision_no, scheduled_at=rev.scheduled_at, format=rev.format,
@@ -449,7 +477,7 @@ def refuse_if_publish_barrier(post: ScheduledPost) -> None:
     if post.publish_barrier_at is not None:
         at = post.publish_barrier_at.isoformat()
         raise AppError(409, ErrorCode.PUBLISH_IN_FLIGHT,
-                       f"A final publish intent was committed for this post at {at} (simulated publishing). It can "
+                       f"A final publish intent was committed for this post at {at}. It can "
                        "no longer be edited, rescheduled, cancelled or resubmitted; only read-only reconciliation "
                        "is possible.", details={"status": post.status, "intent_committed_at": at})
 
@@ -506,7 +534,7 @@ def transition(
         if problems:
             raise AppError(422, ErrorCode.NOT_SCHEDULABLE,
                            "This post is not ready to be scheduled.", fields=problems)
-        schedule_values = _revalidate_reentry(db, ctx, rev)
+        schedule_values = _revalidate_reentry(db, ctx, post, rev)
     else:
         schedule_values = {}
 

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .domain.permissions import Role
 from .settings import get_settings
@@ -40,8 +40,8 @@ class SessionOut(BaseModel):
     active_client_id: uuid.UUID | None
     csrf_token: str
     mode: Literal["local-only"] = "local-only"
-    live_publishing_enabled: Literal[False] = False
-    instagram_provider_mode: Literal["disabled", "simulated"] = "disabled"
+    live_publishing_enabled: bool = False
+    instagram_provider_mode: Literal["disabled", "simulated", "live"] = "disabled"
 
 
 class SelectClientIn(Strict):
@@ -61,6 +61,117 @@ PostFormat = Literal["FEED_IMAGE", "CAROUSEL", "REEL", "STORY"]
 MAX_MEDIA_ITEMS = 50  # request bound only; the per-format limit comes from the validation profile
 
 
+class AudioChoiceIn(Strict):
+    """The sound of a post. ``original``: the media as uploaded. ``mixed``: a finished audio render of this post, whose
+    output must be the attached media. ``instagram``: Instagram's own audio, Reels only, when available."""
+    mode: Literal["original", "mixed", "instagram"]
+    render_id: uuid.UUID | None = None
+    audio_id: str | None = Field(default=None, pattern=r"^[0-9]{1,40}$")
+    title: str | None = Field(default=None, max_length=300)
+    artist: str | None = Field(default=None, max_length=300)
+    audio_volume: int = Field(default=100, ge=1, le=100)
+    video_volume: int = Field(default=100, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _shape(self) -> AudioChoiceIn:
+        if self.mode == "mixed" and self.render_id is None:
+            raise ValueError("render_id is required for mixed audio.")
+        if self.mode == "instagram" and self.audio_id is None:
+            raise ValueError("audio_id is required for Instagram audio.")
+        return self
+
+    def stored(self) -> dict:
+        """Exactly the fields of the chosen mode; this is what the revision keeps."""
+        if self.mode == "mixed":
+            return {"mode": "mixed", "render_id": str(self.render_id)}
+        if self.mode == "instagram":
+            return {"mode": "instagram", "audio_id": self.audio_id, "title": self.title, "artist": self.artist,
+                    "audio_volume": self.audio_volume, "video_volume": self.video_volume}
+        return {"mode": "original"}
+
+
+class AudioTrackIn(Strict):
+    asset_id: uuid.UUID
+    title: str = Field(min_length=1, max_length=200)
+    artist: str | None = Field(default=None, max_length=200)
+    rights_basis: Literal["owned", "licensed", "royalty_free"]
+    rights_note: str | None = Field(default=None, max_length=500, description="Licence reference, e.g. an invoice number.")
+    rights_confirmed: Literal[True] = Field(description="The person confirms commercial rights for social media use.")
+
+
+class AudioTrackOut(BaseModel):
+    id: uuid.UUID
+    asset_id: uuid.UUID
+    title: str
+    artist: str | None
+    duration_ms: int
+    content_type: str
+    byte_size: int
+    rights_basis: str
+    rights_note: str | None
+    rights_confirmed_at: datetime
+    created_at: datetime
+
+
+class AudioTrackList(BaseModel):
+    items: list[AudioTrackOut]
+
+
+class AudioRenderIn(Strict):
+    source_asset_id: uuid.UUID
+    track_id: uuid.UUID | None = None
+    start_ms: int = Field(default=0, ge=0, le=3_600_000)
+    end_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+    music_volume: int = Field(default=100, ge=0, le=100)
+    original_volume: int = Field(default=100, ge=0, le=100)
+    mute_original: bool = False
+    fade_in_ms: int = Field(default=0, ge=0, le=10_000)
+    fade_out_ms: int = Field(default=0, ge=0, le=10_000)
+    image_to_reel: bool = Field(default=False, description="Required for an image: the result is a video Reel.")
+    duration_ms: int | None = Field(default=None, ge=1_000, le=90_000, description="Length of a Reel made from an image.")
+
+
+class AudioRenderOut(BaseModel):
+    id: uuid.UUID
+    kind: Literal["VIDEO_MIX", "IMAGE_REEL"]
+    status: Literal["QUEUED", "RUNNING", "DONE", "FAILED"]
+    source_asset_id: uuid.UUID
+    output_asset_id: uuid.UUID | None
+    config: dict
+    created_at: datetime
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class AudioRenderList(BaseModel):
+    items: list[AudioRenderOut]
+
+
+class AudioCapabilitiesOut(BaseModel):
+    accepted_types: list[str] = ["audio/mpeg", "audio/wav", "audio/mp4"]
+    max_bytes: int
+    max_duration_ms: int
+    image_reel_min_ms: int
+    image_reel_max_ms: int
+    instagram_available: bool
+    instagram_unavailable_reason: str | None
+    instagram_limitations: list[str]
+
+
+class InstagramAudioOut(BaseModel):
+    audio_id: str
+    title: str | None
+    artist: str | None
+    duration_ms: int | None
+    audio_type: str
+    artwork_url: str | None
+    preview_url: str | None      # temporary; None = Instagram offers no preview for this entry
+
+
+class InstagramAudioList(BaseModel):
+    items: list[InstagramAudioOut]
+
+
 class DraftCreate(Strict):
     caption: str = ""
     # Prompt 3: ordered VERIFIED asset IDs. Storage keys, paths and URLs are never accepted.
@@ -76,6 +187,7 @@ class DraftUpdate(Strict):
     # Omitted = keep the current revision's value. ``media: []`` detaches everything.
     format: PostFormat | None = None
     media: list[uuid.UUID] | None = Field(default=None, max_length=MAX_MEDIA_ITEMS)
+    audio: AudioChoiceIn | None = Field(default=None, description="Omitted = keep it while it still fits the media.")
 
     _cap = field_validator("caption")(_check_caption)
 
@@ -122,7 +234,7 @@ class DispatchViewOut(BaseModel):
     state: str
     label: str
     tone: str                      # neutral | info | warn | error; there is deliberately no success tone
-    simulated: bool = True         # preparation is a local simulation; nothing is published
+    simulated: bool = True         # False only for a post scheduled to a live Instagram account
     prepare_at: datetime | None = None      # planned
     due_at: datetime | None = None          # planned
     deadline_at: datetime | None = None     # planned (due + grace, inclusive)
@@ -141,12 +253,13 @@ class DispatchViewOut(BaseModel):
     allowed: list[str] = Field(default_factory=list)
     dispatcher_enabled: bool = False
     # --- Prompt 6: simulated publishing (all ids opaque and simulator-namespaced; nothing real) ---
-    publish_mode: str | None = None              # 'simulated' when this post is authorized to publish to the simulator
+    publish_mode: str | None = None              # 'simulated' or 'live': where this post is authorized to publish
     publish_stage: str | None = None             # safe stage label (creating_containers, processing, sending...)
     publish_reason: str | None = None            # safe code of the last hold (quota_unavailable, sender_lost...)
     containers: list[PublishContainerOut] = Field(default_factory=list)
     intent: PublishIntentOut | None = None
     provider_media_id: str | None = None
+    permalink: str | None = None                 # live only: the published post, as reported by Instagram
     published_at: datetime | None = None         # local confirmation (database time)
     publish_confirmed_at: datetime | None = None
     reconcile_reads: int = 0
@@ -213,7 +326,8 @@ class DraftOut(BaseModel):
     scheduled_revision: int | None = None
     approved_generation: int | None = None
     external_id: str | None = None
-    simulation_only: bool = True  # nothing is ever sent: saved schedules only, publishing disabled
+    simulation_only: bool = True  # False on a server where real publishing is switched on
+    audio: dict | None = None     # None = the media's own sound
     # --- Prompt 5 ---
     dispatch: DispatchViewOut | None = None
 
@@ -361,7 +475,7 @@ class UploadRequestIn(Strict):
     filename: str = Field(default="", max_length=255, description="Display label only; never an identity.")
     content_type: str = Field(min_length=1, max_length=100)
     size: int = Field(ge=0, le=10 * 1024**3, description="Exact byte count the browser will send.")
-    purpose: PostFormat
+    purpose: PostFormat | Literal["AUDIO"]
 
 
 class PutInstructionsOut(BaseModel):
@@ -463,9 +577,9 @@ class AttemptSummaryOut(BaseModel):
 
 class ConnectionStatusOut(BaseModel):
     client_id: uuid.UUID
-    provider_mode: Literal["disabled", "simulated"]
+    provider_mode: Literal["disabled", "simulated", "live"]
     provider_label: str
-    live_publishing_enabled: Literal[False] = False
+    live_publishing_enabled: bool = False
     state: Literal["disabled", "not_connected", "connected", "temporarily_unavailable", "reconnect_required"]
     connection: ConnectionOut | None
     selection: SelectionOut | None

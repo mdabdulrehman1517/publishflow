@@ -122,6 +122,8 @@ and the limits, never a key or endpoint secret.
 
 ### R2 (not verified live)
 
+Setup, CORS and the test command: [deployment.md](deployment.md#3-cloudflare-r2).
+
 The browser PUTs straight to R2 with a presigned URL that binds the method, key, `Content-Type`,
 `Content-Length` and a 15-minute expiry (SigV4, `region=auto`, path style). The bucket must stay
 private and needs CORS for the web origin, for example:

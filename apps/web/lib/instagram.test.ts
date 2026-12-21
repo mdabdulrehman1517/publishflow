@@ -21,7 +21,7 @@ describe("callbackBanner", () => {
 describe("labels", () => {
   it("covers every connection state", () => {
     expect(Object.values(STATE_LABELS)).toEqual(
-      ["Disabled", "Not connected", "Connected", "Temporarily unavailable", "Reconnect required"]);
+      ["Not set up", "Not connected", "Connected", "Temporarily unavailable", "Reconnect required"]);
   });
   it("never invents an expiry", () => {
     expect(expiryText(null, false)).toMatch(/unknown/);

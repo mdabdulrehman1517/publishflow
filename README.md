@@ -1,9 +1,13 @@
-# FlipOS Instagram Scheduler (local foundation)
+# FlipOS Instagram Scheduler (PublishFlow)
+
+**Going live?** Start with [docs/instagram/deployment.md](docs/instagram/deployment.md) (server, Cloudflare R2, commands), then
+[docs/instagram/live-meta.md](docs/instagram/live-meta.md) (Meta app, checklist). Music: [docs/instagram/audio.md](docs/instagram/audio.md).
+What is still missing: `docker compose run --rm --no-deps api flipos config-check`. The rest of this page describes local development.
 
 A standalone Instagram scheduler, built in phases. Today you can sign in locally, pick a client, save
 and reopen drafts, upload and verify images and short videos, and attach them in order (single image,
 carousel or reel). **Local-only mode:** no Meta/Instagram, Cloudflare R2 or other external credentials
-are used or needed, and live publishing is disabled. You can also save a schedule for one post or
+are used or needed by default, and live publishing is disabled. You can also save a schedule for one post or
 import a month of posts from CSV. An optional background dispatcher (off by default) prepares scheduled
 posts locally and hands them off at the due time to `AWAITING_PUBLISHER`. Nothing publishes yet. Every
 page shows "Simulation only · publishing disabled".

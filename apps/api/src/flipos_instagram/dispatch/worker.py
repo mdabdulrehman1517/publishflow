@@ -37,6 +37,7 @@ from ..media import attach
 from ..media import storage as st
 from ..models import DispatchAction, DispatchDelivery, DispatchExecution, PostRevision, ScheduledPost
 from ..scheduling import eligibility, validate
+from ..services.audio import audio_problems  # at import time: a first job must not pay for it
 from ..settings import get_settings
 from . import clock, core, faults
 
@@ -290,7 +291,7 @@ def heartbeat(db_factory, c: Claim, worker: str) -> bool:
 
 
 def prepare(db_factory, c: Claim, worker: str) -> dict:
-    """LOCAL simulated preparation: the exact stored revision, its ordered verified assets and their
+    """LOCAL preparation: the exact stored revision, its ordered verified assets and their
     stored bytes. No provider call, no container, no media URL handed to anything."""
     s = get_settings()
     with db_factory() as db:
@@ -299,7 +300,12 @@ def prepare(db_factory, c: Claim, worker: str) -> dict:
                                                     PostRevision.revision_no == c.revision_no)).scalar_one()
         items = attach.items_for_revision(db, c.client_id, rev.id)
         assets = [a for _, a in items]
-        problems = validate.errors(validate.media_problems(rev.format, assets))
+        post = db.execute(select(ScheduledPost).where(ScheduledPost.id == c.post_id,
+                                                      ScheduledPost.client_id == c.client_id)).scalar_one()
+        problems = validate.errors(audio_problems(
+            db, client_id=c.client_id, post_id=c.post_id, audio=rev.audio, fmt=rev.format,
+            asset_ids=[a.id for a in assets], conn=core.destination(db, post, share=False))
+            + validate.media_problems(rev.format, assets))
         keys = [(a.storage_key, a.byte_size, a.kind) for a in assets]
         fmt = rev.format
         db.rollback()
@@ -318,14 +324,14 @@ def prepare(db_factory, c: Claim, worker: str) -> dict:
             raise Permanent("asset_bytes_missing")
         if got != size:
             raise Permanent("asset_bytes_changed")
-        if kind == "VIDEO" and s.dispatch_sim_prepare_ms_per_video:
+        if kind == "VIDEO" and s.publish_target == "simulated" and s.dispatch_sim_prepare_ms_per_video:
             time.sleep(s.dispatch_sim_prepare_ms_per_video / 1000)  # bounded simulated work
         checked += 1
         if time.monotonic() - last_beat > s.dispatch_lease_seconds / 3:
             if not heartbeat(db_factory, c, worker):
                 raise Recoverable("lease_lost")
             last_beat = time.monotonic()
-    return {"simulated": True, "format": fmt, "asset_count": checked,
+    return {"simulated": s.publish_target == "simulated", "format": fmt, "asset_count": checked,
             "total_bytes": sum(size for _, size, _ in keys)}
 
 
@@ -349,7 +355,7 @@ def complete(db_factory, c: Claim, worker: str, details: dict) -> str:
             return outcome
         ins = db.execute(pg_insert(DispatchExecution).values(
             client_id=c.client_id, post_id=c.post_id, revision_no=c.revision_no, schedule_generation=c.generation,
-            step=c.step, action_id=c.action_id, fence=c.fence, mode="simulated", observed_at=now,
+            step=c.step, action_id=c.action_id, fence=c.fence, mode=get_settings().publish_target, observed_at=now,
             details={**details, "planned_utc": post.scheduled_at.isoformat(),
                      "lag_seconds": round((now - (core.prepare_at(post) if c.step == "PREPARE"
                                                   else post.scheduled_at)).total_seconds(), 3)},
@@ -362,15 +368,17 @@ def complete(db_factory, c: Claim, worker: str, details: dict) -> str:
             db.commit()
             return "duplicate_effect_prevented"
         from . import publisher
+        sim = get_settings().publish_target == "simulated"
+        suffix = "_simulated" if sim else ""
         if c.step == "PREPARE":
-            core.move(db, post, "prepared_locally", event="dispatch.prepared_simulated", prepared_at=now,
+            core.move(db, post, "prepared_locally", event=f"dispatch.prepared{suffix}", prepared_at=now,
                       next_action="HANDOFF", next_action_at=post.scheduled_at, dispatch_reason=None,
                       **publisher.authorize_on_prepared(post, now),
-                      details={"simulated": True, "asset_count": details.get("asset_count")})
+                      details={"simulated": sim, "asset_count": details.get("asset_count")})
         else:
-            core.move(db, post, "handoff", event="dispatch.handed_off_simulated", handed_off_at=now,
+            core.move(db, post, "handoff", event=f"dispatch.handed_off{suffix}", handed_off_at=now,
                       next_action=None, next_action_at=None, dispatch_reason=None, **publisher.on_handoff(post, now),
-                      details={"simulated": True, "published": False})
+                      details={"simulated": sim, "published": False})
         db.commit()
         return "completed"
 
@@ -436,7 +444,8 @@ def handle(db_factory, payload: dict, worker: str | None = None) -> str:
     if c.step not in LOCAL_STEPS:   # unreachable (claim refuses it); fail closed, never a handoff
         return fail(db_factory, c, "unsupported_step", permanent=True)
     try:
-        details = prepare(db_factory, c, worker) if c.step == "PREPARE" else {"simulated": True}
+        details = prepare(db_factory, c, worker) if c.step == "PREPARE" else {
+            "simulated": get_settings().publish_target == "simulated"}
     except (Recoverable, faults.InjectedRecoverable) as e:
         return fail(db_factory, c, getattr(e, "code", "recoverable"), permanent=False)
     except (Permanent, faults.InjectedPermanent) as e:

@@ -1,5 +1,6 @@
 """``flipos`` command line: wait-for-db, migrate, seed-dev, check-config, connection-health,
-connection-renew, rotate-token-keys, purge-oauth-attempts.
+connection-renew, rotate-token-keys, purge-oauth-attempts, and for deployment: config-check, r2-check, r2-cors,
+meta-check, create-admin, create-client.
 
 Nothing here prints secrets. ``seed-dev`` refuses to run outside APP_ENV=development.
 """
@@ -68,8 +69,8 @@ def migrate() -> int:
 
 SEED_CLIENTS = (
     # slug, name, timezone, requires_approval, local user's role
-    ("acme-coffee-demo", "Acme Coffee (synthetic)", "America/New_York", False, "admin"),
-    ("birch-studio-demo", "Birch Studio (synthetic)", "Europe/London", True, "editor"),
+    ("acme-coffee-demo", "Acme Coffee (synthetic)", "Asia/Kolkata", False, "admin"),
+    ("birch-studio-demo", "Birch Studio (synthetic)", "Asia/Kolkata", True, "editor"),
 )
 
 
@@ -121,6 +122,85 @@ def seed_dev() -> int:
             created["connections"] += 1 if res else 0
         db.commit()
     print(f"seed-dev ok: created {created} (0 everywhere means it was already seeded)")
+    return 0
+
+
+_SLUG = r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?"
+ROLES = ("viewer", "editor", "approver", "admin")
+
+
+def _read_password() -> str:
+    """From a hidden prompt, or one line on standard input. Never an argument: those show up in process lists."""
+    if sys.stdin.isatty():
+        import getpass
+
+        first = getpass.getpass("Password: ")
+        if first != getpass.getpass("Repeat password: "):
+            return ""
+        return first
+    return sys.stdin.readline().rstrip("\r\n")
+
+
+def create_client(slug: str, name: str, tz: str, requires_approval: bool) -> int:
+    import re
+    from zoneinfo import ZoneInfo
+
+    from .db import get_sessionmaker
+    from .models import ClientAccount
+
+    if not re.fullmatch(_SLUG, slug) or not name.strip():
+        print("create-client: --slug takes lowercase letters, digits and hyphens; --name must not be empty", file=sys.stderr)
+        return 2
+    try:
+        ZoneInfo(tz)
+    except Exception:
+        print("create-client: --timezone must be an IANA name such as Asia/Kolkata", file=sys.stderr)
+        return 2
+    with get_sessionmaker()() as db:
+        if db.execute(select(ClientAccount.id).where(ClientAccount.slug == slug)).first():
+            print("create-client: this client already exists; nothing changed")
+            return 0
+        db.add(ClientAccount(slug=slug, name=name.strip(), timezone=tz, requires_approval=requires_approval))
+        db.commit()
+    print(f"create-client: created {slug}")
+    return 0
+
+
+def create_admin(email: str, name: str, client_slugs: list[str], role: str, password: str | None = None) -> int:
+    """Create a user (password from the prompt or standard input) and give access to the named clients. An existing
+    user keeps their password; only missing memberships are added."""
+    from .db import get_sessionmaker
+    from .models import Membership, User
+    from .security import MIN_PASSWORD_LENGTH, hash_password
+
+    email = email.strip().lower()
+    if "@" not in email or any(c.isspace() for c in email):
+        print("create-admin: --email is not an email address", file=sys.stderr)
+        return 2
+    with get_sessionmaker()() as db:
+        ids = [_client_id_for(db, slug) for slug in client_slugs]
+        if any(i is None for i in ids):
+            return 2
+        user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+        created = user is None
+        if user is None:
+            pw = _read_password() if password is None else password
+            if len(pw) < MIN_PASSWORD_LENGTH:
+                print(f"create-admin: the password must match and have at least {MIN_PASSWORD_LENGTH} characters; "
+                      "nothing was created", file=sys.stderr)
+                return 1
+            user = User(email=email, display_name=name.strip() or email, password_hash=hash_password(pw))
+            db.add(user)
+            db.flush()
+        added = 0
+        for cid in ids:
+            res = db.execute(pg_insert(Membership).values(user_id=user.id, client_id=cid, role=role)
+                             .on_conflict_do_nothing(constraint="uq_memberships_user_id_client_id")
+                             .returning(Membership.id)).scalar_one_or_none()
+            added += 1 if res else 0
+        db.commit()
+    print(f"create-admin: user {'created' if created else 'already existed (password unchanged)'}; "
+          f"{added} client access record(s) added")
     return 0
 
 
@@ -392,8 +472,26 @@ def main(argv: list[str] | None = None) -> int:
     w = sub.add_parser("wait-for-db")
     w.add_argument("--timeout", type=float, default=60)
     sub.add_parser("migrate")
+    sub.add_parser("start", help="Railway: run the role named by FLIPOS_ROLE (api or workers)")
     sub.add_parser("seed-dev")
     sub.add_parser("check-config")
+    cc = sub.add_parser("config-check", help="list missing or invalid settings by name, never a value; sends nothing")
+    cc.add_argument("--require", choices=["start", "live"], default="start",
+                    help="exit 1 unless the services can start (start) or real publishing is ready (live)")
+    sub.add_parser("r2-check", help="upload, read and delete one tiny temporary object in the configured R2 bucket")
+    rc = sub.add_parser("r2-cors", help="print the bucket's browser upload rule; --apply sets it")
+    rc.add_argument("--apply", action="store_true")
+    sub.add_parser("meta-check", help="ask Meta whether META_APP_ID and META_APP_SECRET are valid; publishes nothing")
+    nc = sub.add_parser("create-client")
+    nc.add_argument("--slug", required=True)
+    nc.add_argument("--name", required=True)
+    nc.add_argument("--timezone", required=True, help="IANA name, e.g. Asia/Kolkata")
+    nc.add_argument("--requires-approval", action="store_true")
+    na = sub.add_parser("create-admin", help="create a user; the password is prompted for or read from standard input")
+    na.add_argument("--email", required=True)
+    na.add_argument("--name", default="")
+    na.add_argument("--client", action="append", required=True, help="client slug; repeat for several")
+    na.add_argument("--role", choices=ROLES, default="admin")
     for name in ("connection-health", "connection-renew"):
         sp = sub.add_parser(name)
         sp.add_argument("--client", required=True, help="client slug")
@@ -424,11 +522,19 @@ def main(argv: list[str] | None = None) -> int:
     dh.add_argument("--component", required=True, choices=["sweep", "relay", "watchdog", "worker"])
     dh.add_argument("--max-age", type=float, default=30)
     args = p.parse_args(argv)
+    from . import configcheck, platform_start
     return {
         "wait-for-db": lambda: wait_for_db(args.timeout),
         "migrate": migrate,
+        "start": platform_start.start,
         "seed-dev": seed_dev,
         "check-config": check_config,
+        "config-check": lambda: configcheck.run(args.require),
+        "r2-check": configcheck.r2_check,
+        "r2-cors": lambda: configcheck.r2_cors(args.apply),
+        "meta-check": configcheck.meta_check,
+        "create-client": lambda: create_client(args.slug, args.name, args.timezone, args.requires_approval),
+        "create-admin": lambda: create_admin(args.email, args.name, args.client, args.role),
         "connection-health": lambda: connection_health(args.client),
         "connection-renew": lambda: connection_renew(args.client),
         "rotate-token-keys": rotate_token_keys,

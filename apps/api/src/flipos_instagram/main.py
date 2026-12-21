@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, logredact
-from .api import auth, clients, dispatch, drafts, health, imports, instagram, media, scheduling
+from .api import audio, auth, clients, dispatch, drafts, health, imports, instagram, media, scheduling
 from .errors import AppError, ErrorBody, ErrorCode, ErrorResponse, FieldError
 from .settings import get_settings
 
@@ -85,6 +85,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix=api)
     app.include_router(drafts.router, prefix=api)
     app.include_router(clients.router, prefix=api)
+    app.include_router(audio.router, prefix=api)
     app.include_router(instagram.client_router, prefix=api)
     app.include_router(instagram.router, prefix=api)
     app.include_router(media.client_router, prefix=api)

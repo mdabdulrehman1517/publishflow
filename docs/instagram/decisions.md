@@ -339,3 +339,18 @@ real-shaped adapter is unverified and exists only under a mocked transport.
 | Labels | the only `success` tone is a simulated publication, always beside "simulation · no real Instagram post"; `PUBLISHED_ID_PENDING` says the id is unavailable and shows none | never look like a real post |
 | Migration | `0006_publishing` is forward and additive: new nullable post columns, 6 tables, triggers, wider `step` and a `work_key` in the work identity; downgrade refuses while any publish state exists | Prompt 5 history must survive unchanged (T6-24) |
 | Dispatch head | `dispatch/health.py::EXPECTED_HEAD` is pinned to the migration head by a test | the first live run found the loops idling on a stale `0005` |
+
+## Deployment readiness decisions (2026-12-21)
+
+Guides: [deployment.md](deployment.md), [live-meta.md](live-meta.md), [audio.md](audio.md).
+
+| Topic | Decision | Why |
+|---|---|---|
+| Login product | Facebook Login only | the company's accounts are linked to Pages; one path is easier to verify |
+| Real publishing | needs live mode, `LIVE_PUBLISHING_ENABLED`, an exact authorization phrase, an approved account id, R2 and the dispatcher; the account list and switch are checked again just before sending | one wrong setting must not publish |
+| Uncertain results | the Prompt 6 rules apply unchanged to real accounts | Meta documents no idempotency |
+| Media delivery | signed R2 links to the exact verified object | the bucket stays private |
+| Audio | mixed into a new file by the media worker; the original is kept; the finished file goes through the normal checks | what people hear in the preview is what is published |
+| Instagram audio | built, off by default | depends on the account and the country, and is not verified |
+| Hosting | one server with Compose and Caddy, separate internal networks | smallest set-up that keeps the database and Redis private |
+| Outbound access | limited in the application, not by domain in Compose | Compose cannot filter by domain; the guide says how to add it |

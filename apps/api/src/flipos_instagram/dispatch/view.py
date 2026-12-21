@@ -6,7 +6,8 @@ labelled "waiting for publisher (simulation)" with a neutral tone.
 
 Prompt 6: a post authorized for simulated publishing shows its publish stage, its containers, its one
 intent and the reconcile budget. The only success tone is for a SIMULATED publication, and its label says
-so in words ("Published in simulation: no real Instagram post"). Real publishing does not exist here.
+so in words ("Published in simulation: no real Instagram post"). A post scheduled to a live account uses the
+separate live labels; "Published on Instagram" appears only after Instagram returned the media id.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.permissions import role_allows
 from ..domain.states import EDITABLE_STATUSES, RESCHEDULABLE_STATUSES, PostStatus, find_transition
-from ..models import DispatchAction, PublishContainer, PublishIntent, ScheduledPost
+from ..models import DispatchAction, PublishContainer, PublishEvidence, PublishIntent, ScheduledPost
 from ..schemas import DispatchViewOut, PublishContainerOut, PublishIntentOut
 from ..settings import get_settings
 from . import core
@@ -48,6 +49,28 @@ _LABELS: dict[str, tuple[str, str]] = {
     "PUBLISHED": ("Published", "neutral"),
 }
 
+_LIVE_LABELS: dict[str, tuple[str, str]] = {
+    # The same states for a post scheduled to a LIVE Instagram account (never mixes the word "simulation" in).
+    "PENDING": ("Scheduled: waiting for the preparation window", "info"),
+    "QUEUED": ("Queued for preparation", "info"),
+    "PREPARING": ("Preparing", "info"),
+    "PREPARED": ("Prepared: waiting for the due time", "info"),
+    "AWAITING_PUBLISHER": ("Due: publishing to Instagram", "info"),
+    "RETRY_WAIT": ("Waiting to retry preparation", "warn"),
+    "PUBLISHING": ("The publish request is in flight. Nothing can be changed", "warn"),
+    "UNKNOWN_PUBLISH": ("Outcome unknown: Instagram may or may not have published this. It is never sent again; only "
+                        "read-only checks run. Look at the Instagram account", "error"),
+    "PUBLISHED_ID_PENDING": ("Published on Instagram, but the post's id could not be read. Check the account", "warn"),
+    "PUBLISHED": ("Published on Instagram", "success"),
+}
+_LIVE_STAGE = {
+    ("PREPARED", "creating_containers"): "Prepared: sending the media to Instagram (not published yet)",
+    ("PREPARED", "rebuilding_container"): "Prepared: sending the media to Instagram again (not published yet)",
+    ("PREPARED", "processing"): "Prepared: Instagram is processing the media (not published yet)",
+    ("PREPARED", "ready_waiting_for_due"): "Ready: waiting for the due time",
+    ("AWAITING_PUBLISHER", "quota_deferred"): "Due: waiting for Instagram's publishing limit",
+}
+
 _PAUSE_LABEL = {"paused_global": "Paused: all dispatch is paused by an operator",
                 "paused_client": "Paused: dispatch is paused for this client",
                 "paused_account": "Paused: dispatch is paused for this Instagram account"}
@@ -65,6 +88,11 @@ _STAGE_LABEL = {
 
 
 def _publish_label(post: ScheduledPost) -> tuple[str, str] | None:
+    if post.target_environment == "live":
+        if post.status == "UNKNOWN_PUBLISH" and post.publish_stage in ("withheld_unsent", "abandoned_unsent"):
+            return "Held: the publish request was never sent. Not published; duplicate the post to try again", "error"
+        lbl = _LIVE_STAGE.get((post.status, post.publish_stage or ""))
+        return (lbl, "info") if lbl else _LIVE_LABELS.get(post.status)
     if post.publish_mode != "simulated":
         return None
     if post.status == "PUBLISHED":
@@ -106,7 +134,7 @@ def build(db: Session, post: ScheduledPost, role: str) -> DispatchViewOut:
         if t is not None and t.actor == "user" and role_allows(role, t.permission or ""):
             actions.append(a)
     return DispatchViewOut(
-        state=paused or post.status.lower(), label=label, tone=tone, simulated=True,
+        state=paused or post.status.lower(), label=label, tone=tone, simulated=post.target_environment != "live",
         prepare_at=planned_prepare, due_at=post.scheduled_at, deadline_at=deadline,
         prepared_at=post.prepared_at, handed_off_at=post.handed_off_at, missed_at=post.missed_at,
         next_action=post.next_action, next_action_at=post.next_action_at,
@@ -130,8 +158,12 @@ def _publish_view(db: Session, post: ScheduledPost, role: str) -> dict:
         .order_by(PublishContainer.ordinal, PublishContainer.build)).scalars().all()
     intent = db.execute(select(PublishIntent).where(PublishIntent.post_id == post.id,
                                                     PublishIntent.client_id == post.client_id)).scalar_one_or_none()
+    permalink = db.execute(select(PublishEvidence.details["permalink"].astext).where(
+        PublishEvidence.post_id == post.id, PublishEvidence.client_id == post.client_id,
+        PublishEvidence.outcome == "permalink").order_by(PublishEvidence.id.desc()).limit(1)
+    ).scalar_one_or_none() if post.publish_mode == "live" and post.provider_media_id else None
     return {
-        "publish_mode": post.publish_mode, "publish_stage": post.publish_stage, "publish_reason": post.publish_reason,
+        "permalink": permalink, "publish_mode": post.publish_mode, "publish_stage": post.publish_stage, "publish_reason": post.publish_reason,
         "containers": [PublishContainerOut(ordinal=c.ordinal, build=c.build, kind=c.wire_kind, status=c.status,
                                            polls=c.polls) for c in conts],
         "intent": PublishIntentOut(status=intent.status, committed_at=intent.committed_at,

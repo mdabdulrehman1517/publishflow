@@ -6,6 +6,8 @@ import {
   canRetry, declaredType, describeAsset, FORMAT_LABELS, isTerminal, move, phaseFromUpload, phaseLabel, precheck,
   PutError, putFile, type Asset, type Capabilities, type DraftMedia, type ItemPhase, type PostFormat, type Upload,
 } from "@/lib/media";
+import { Icon } from "@/components/ui";
+import { isLiveMode, isRealServer } from "@/lib/mode";
 
 export type MediaItem = {
   key: string;                 // stable React key (never sent to the server)
@@ -208,19 +210,19 @@ export default function MediaPanel({ clientId, draftId, editable, format, onForm
   const issuesFor = (it: MediaItem) => (format && it.asset && "compatibility" in it.asset ? it.asset.compatibility[format] ?? [] : []);
 
   return (
-    <section className="mt-4 rounded-lg border border-stone-200 bg-white p-4" aria-labelledby="media-h">
+    <section className="card p-5" aria-labelledby="media-h">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 id="media-h" className="text-sm font-semibold">Media</h2>
+        <h2 id="media-h" className="flex-1 text-sm font-semibold">Media</h2>
         <label className="flex items-center gap-1 text-sm">
-          <span className="text-stone-600">Format</span>
+          <span className="text-zinc-600">Format</span>
           <select data-testid="format-select" disabled={!editable} value={format ?? ""}
             onChange={(e) => onFormat((e.target.value || null) as PostFormat | null)}
-            className="rounded border border-stone-300 bg-white px-2 py-1">
+            className="input">
             <option value="">No media (caption only)</option>
             {(Object.keys(FORMAT_LABELS) as PostFormat[]).map((f) => <option key={f} value={f}>{FORMAT_LABELS[f]}</option>)}
           </select>
         </label>
-        {caps && <span className="text-xs text-stone-500">Local demo limits ({caps.profile_version}) · not checked against Instagram</span>}
+        {caps && <span className="w-full text-xs text-zinc-500">{isLiveMode() ? "Checked against Instagram's published limits" : isRealServer() ? "Instagram's own limits are checked once Instagram is set up" : `Local demo limits (${caps.profile_version}) · not checked against Instagram`}</span>}
       </div>
       {capsError && <p role="alert" className="mt-2 text-sm text-red-700">{capsError}</p>}
 
@@ -230,18 +232,19 @@ export default function MediaPanel({ clientId, draftId, editable, format, onForm
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
           onDrop={(e) => { e.preventDefault(); setDragging(false); void addFiles(e.dataTransfer.files); }}
-          className={`mt-3 rounded border-2 border-dashed p-4 text-center text-sm ${dragging ? "border-stone-700 bg-stone-50" : "border-stone-300"}`}
+          className={`mt-3 rounded-xl border-2 border-dashed p-6 text-center text-sm transition-colors ${dragging ? "border-brand-500 bg-brand-50" : "border-zinc-300 bg-zinc-50/60"}`}
         >
+          <Icon name="upload" className="mx-auto mb-2 h-6 w-6 text-brand-600" />
           <p>Drop JPEG, PNG, MP4 or MOV files here, or{" "}
-            <button type="button" onClick={() => inputRef.current?.click()} className="underline">choose files</button>.
+            <button type="button" onClick={() => inputRef.current?.click()} className="link">choose files</button>.
           </p>
-          <p className="mt-1 text-xs text-stone-500">PNG images are converted to JPEG and marked on the item.</p>
+          <p className="mt-1 text-xs text-zinc-500">PNG images are converted to JPEG and marked on the item.</p>
           <input ref={inputRef} data-testid="file-input" type="file" multiple accept={accept} className="sr-only"
             aria-label="Choose media files" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
         </div>
       )}
       {caps && caps.uploads_enabled === false && (
-        <p className="mt-2 text-sm text-stone-600">Uploads are not configured on this server. Caption-only drafts still work.</p>
+        <p className="mt-2 text-sm text-zinc-600">Uploads are not configured on this server. Caption-only drafts still work.</p>
       )}
 
       <p aria-live="polite" className="sr-only" data-testid="media-announce">{announce}</p>
@@ -252,14 +255,14 @@ export default function MediaPanel({ clientId, draftId, editable, format, onForm
             const issues = issuesFor(it);
             const preview = it.phase === "ready" && it.assetId ? `/api/clients/${clientId}/assets/${it.assetId}/preview` : it.localUrl;
             return (
-              <li key={it.key} data-testid="media-item" data-phase={it.phase} className="flex gap-3 rounded border border-stone-200 p-2">
-                <div className="h-16 w-16 flex-none overflow-hidden rounded bg-stone-100">
+              <li key={it.key} data-testid="media-item" data-phase={it.phase} className="flex gap-3 rounded-lg border border-zinc-200 p-2.5">
+                <div className="h-16 w-16 flex-none overflow-hidden rounded-lg bg-zinc-100">
                   {preview && it.kind === "IMAGE" && <img src={preview} alt="" className="h-full w-full object-cover" />}
                   {preview && it.kind === "VIDEO" && <video src={preview} muted preload="metadata" className="h-full w-full object-cover" />}
                 </div>
                 <div className="min-w-0 flex-1 text-sm">
-                  <p className="truncate font-medium"><span className="text-stone-500">{i + 1}.</span> {it.filename}</p>
-                  <p data-testid="media-phase" className={it.phase === "ready" ? "text-green-800" : it.phase === "rejected" || it.phase === "failed" ? "text-red-700" : "text-stone-600"}>
+                  <p className="truncate font-medium"><span className="text-zinc-500">{i + 1}.</span> {it.filename}</p>
+                  <p data-testid="media-phase" className={it.phase === "ready" ? "text-teal-800" : it.phase === "rejected" || it.phase === "failed" ? "text-red-700" : "text-zinc-600"}>
                     {phaseLabel(it.phase, it.percent)}
                     {it.asset && it.phase === "ready" && <> · {describeAsset(it.asset)}</>}
                   </p>
@@ -271,7 +274,7 @@ export default function MediaPanel({ clientId, draftId, editable, format, onForm
                   )}
                   {it.error && (
                     <p role="alert" data-testid="media-error" className="text-xs text-red-700">
-                      {it.error.message} {it.error.remedy && <span className="text-stone-700">{it.error.remedy}</span>}
+                      {it.error.message} {it.error.remedy && <span className="text-zinc-700">{it.error.remedy}</span>}
                     </p>
                   )}
                   {issues.map((x) => (
@@ -283,9 +286,9 @@ export default function MediaPanel({ clientId, draftId, editable, format, onForm
                 {editable && (
                   <div className="flex flex-none flex-col gap-1 text-xs">
                     <button type="button" disabled={i === 0} onClick={() => reorder(i, -1)} aria-label={`Move ${it.filename} up`}
-                      className="rounded border border-stone-300 px-2 disabled:opacity-40">↑</button>
+                      className="btn btn-sm">↑</button>
                     <button type="button" disabled={i === items.length - 1} onClick={() => reorder(i, 1)} aria-label={`Move ${it.filename} down`}
-                      className="rounded border border-stone-300 px-2 disabled:opacity-40">↓</button>
+                      className="btn btn-sm">↓</button>
                     {!isTerminal(it.phase) && <button type="button" onClick={() => void cancel(it)} className="underline">Cancel</button>}
                     {canRetry(it.phase) && it.file && it.uploadId && <button type="button" onClick={() => void retry(it)} className="underline">Retry</button>}
                     <button type="button" onClick={() => remove(it)} className="underline" aria-label={`Remove ${it.filename}`}>Remove</button>

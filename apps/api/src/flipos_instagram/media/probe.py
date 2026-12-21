@@ -82,6 +82,12 @@ def ffprobe_argv(path: Path) -> list[str]:
     return ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
 
 
+def ffmpeg_audio_integrity_argv(path: Path) -> list[str]:
+    # Decode the whole first audio stream, stop at the first error, and report how much was really decoded.
+    return ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-v", "error", "-xerror", "-threads", "1", "-i", str(path),
+            "-map", "0:a:0", "-threads", "1", "-filter_threads", "1", "-progress", "pipe:1", "-f", "null", "-"]
+
+
 def ffmpeg_integrity_argv(path: Path) -> list[str]:
     # Decode every video and audio frame and stop at the first error: probe metadata alone misses
     # truncated media. Single-threaded: per-CPU decoder threads can exhaust the address-space limit.
@@ -107,8 +113,14 @@ def sniff(head: bytes) -> str | None:
         return "image/gif"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "image/webp"
+    if head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE":
+        return "audio/wav"
+    if head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0 and head[1] & 0x06):
+        return "audio/mpeg"          # ID3 tag, or an MPEG frame header (the layer bits exclude raw AAC)
     if head[4:8] == b"ftyp":
         brand = head[8:12]
+        if brand in (b"M4A ", b"M4B "):
+            return "audio/mp4"
         if brand in (b"heic", b"heix", b"mif1", b"msf1", b"avif"):
             return "image/heif"
         return "video/quicktime" if brand == b"qt  " else "video/mp4"

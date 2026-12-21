@@ -55,7 +55,7 @@ def capabilities(ctx: ClientDep):
     backend, state = st.storage_status()
     return {**profiles.capabilities(), "storage_backend": backend, "uploads_enabled": state == "ok",
             "upload_ttl_seconds": s.media_upload_ttl_seconds, "client_quota_bytes": s.media_client_quota_bytes,
-            "live_publishing_enabled": False}
+            "live_publishing_enabled": s.live_publishing_enabled}
 
 
 @client_router.post("/uploads", response_model=UploadOut, status_code=201,

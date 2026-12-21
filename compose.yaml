@@ -8,7 +8,10 @@ x-api-env: &api-env
   CORS_ORIGINS: http://localhost:${WEB_PORT:-3000},http://127.0.0.1:${WEB_PORT:-3000}
   LOCAL_USER_EMAIL: ${LOCAL_USER_EMAIL:-local.operator@example.test}
   LOCAL_USER_PASSWORD: ${LOCAL_USER_PASSWORD:-}
-  LIVE_PUBLISHING_ENABLED: "false"
+  # Development never publishes for real: the API refuses LIVE_PUBLISHING_ENABLED=true with APP_ENV=development.
+  LIVE_PUBLISHING_ENABLED: ${LIVE_PUBLISHING_ENABLED:-false}
+  LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS: ${LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS:-}
+  LIVE_PUBLISHING_AUTHORIZATION: ${LIVE_PUBLISHING_AUTHORIZATION:-}
   # Instagram connection (Prompt 2). Default disabled. Browser-facing URLs use localhost origins;
   # only the server-side SIM_INTERNAL_URL uses a Compose service name.
   INSTAGRAM_PROVIDER_MODE: ${INSTAGRAM_PROVIDER_MODE:-disabled}
@@ -22,6 +25,14 @@ x-api-env: &api-env
   # Passed through only so that mixing them with the simulator is refused at startup.
   META_APP_ID: ${META_APP_ID:-}
   META_APP_SECRET: ${META_APP_SECRET:-}
+  META_LOGIN_PRODUCT: ${META_LOGIN_PRODUCT:-facebook_login}
+  META_OAUTH_CALLBACK_URL: ${META_OAUTH_CALLBACK_URL:-}
+  PUBLISH_GRAPH_VERSION: ${PUBLISH_GRAPH_VERSION:-v27.0}
+  INSTAGRAM_STORIES_ENABLED: ${INSTAGRAM_STORIES_ENABLED:-false}
+  INSTAGRAM_NATIVE_AUDIO_ENABLED: ${INSTAGRAM_NATIVE_AUDIO_ENABLED:-false}
+  AUDIO_MAX_BYTES: ${AUDIO_MAX_BYTES:-31457280}
+  AUDIO_MAX_DURATION_SECONDS: ${AUDIO_MAX_DURATION_SECONDS:-600}
+  AUDIO_RENDER_TIMEOUT_SECONDS: ${AUDIO_RENDER_TIMEOUT_SECONDS:-300}
   # Media (Prompt 3). Browser-facing links use the web origin; bytes live in the private flipos_media volume.
   STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
   MEDIA_ROOT: /data/media
@@ -31,6 +42,7 @@ x-api-env: &api-env
   R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
   R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
   R2_BUCKET: ${R2_BUCKET:-}
+  R2_ENDPOINT: ${R2_ENDPOINT:-}
   # Prompt 5: the dispatcher's own switch, default OFF. The API only reads it to label posts truthfully
   # ("background dispatcher is off"); it never gets the broker URL.
   DISPATCH_ENABLED: ${DISPATCH_ENABLED:-false}

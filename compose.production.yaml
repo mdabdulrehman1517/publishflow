@@ -1,0 +1,234 @@
+# Production stack. Start it only through scripts/production.sh, which uses .env.production.
+# Built images (no source mounts), HTTPS through Caddy, database and Redis on a network without internet access and
+# without host ports. Differences from compose.yaml: no simulator, no sample login, media in Cloudflare R2.
+name: publishflow
+
+x-app-env: &app-env
+  APP_ENV: production
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-flipos}:${POSTGRES_PASSWORD:?run scripts/bootstrap-env.sh --production}@db:5432/${POSTGRES_DB:-flipos}
+  SESSION_SECRET: ${SESSION_SECRET:?run scripts/bootstrap-env.sh --production}
+  PUBLIC_WEB_ORIGIN: ${PUBLIC_WEB_ORIGIN:?set PUBLIC_WEB_ORIGIN}
+  CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  TOKEN_ENCRYPTION_KEYS: ${TOKEN_ENCRYPTION_KEYS:?run scripts/bootstrap-env.sh --production}
+  TOKEN_ENCRYPTION_ACTIVE_KEY: ${TOKEN_ENCRYPTION_ACTIVE_KEY:?run scripts/bootstrap-env.sh --production}
+  MEDIA_SIGNING_KEY: ${MEDIA_SIGNING_KEY:-}
+  MEDIA_PUBLIC_BASE_URL: ${PUBLIC_WEB_ORIGIN}
+  # Cloudflare R2
+  STORAGE_BACKEND: ${STORAGE_BACKEND:-r2}
+  R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+  R2_BUCKET: ${R2_BUCKET:-}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+  R2_ENDPOINT: ${R2_ENDPOINT:-}
+  MEDIA_DELIVERY_TTL_SECONDS: ${MEDIA_DELIVERY_TTL_SECONDS:-3600}
+  # Meta / Instagram
+  INSTAGRAM_PROVIDER_MODE: ${INSTAGRAM_PROVIDER_MODE:-disabled}
+  META_APP_ID: ${META_APP_ID:-}
+  META_APP_SECRET: ${META_APP_SECRET:-}
+  META_LOGIN_PRODUCT: ${META_LOGIN_PRODUCT:-facebook_login}
+  META_OAUTH_CALLBACK_URL: ${META_OAUTH_CALLBACK_URL:-}
+  PUBLISH_GRAPH_VERSION: ${PUBLISH_GRAPH_VERSION:-v27.0}
+  INSTAGRAM_STORIES_ENABLED: ${INSTAGRAM_STORIES_ENABLED:-false}
+  INSTAGRAM_NATIVE_AUDIO_ENABLED: ${INSTAGRAM_NATIVE_AUDIO_ENABLED:-false}
+  PROVIDER_HTTP_TIMEOUT_SECONDS: ${PROVIDER_HTTP_TIMEOUT_SECONDS:-10}
+  DISCOVERY_DEADLINE_SECONDS: ${DISCOVERY_DEADLINE_SECONDS:-30}
+  # Real publishing: off by default
+  LIVE_PUBLISHING_ENABLED: ${LIVE_PUBLISHING_ENABLED:-false}
+  LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS: ${LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS:-}
+  LIVE_PUBLISHING_AUTHORIZATION: ${LIVE_PUBLISHING_AUTHORIZATION:-}
+  DISPATCH_ENABLED: ${DISPATCH_ENABLED:-false}
+  # Real requests are slower than the simulator: longer timeouts, one status check a minute, longer leases
+  PUBLISH_POLL_INTERVAL_SECONDS: ${PUBLISH_POLL_INTERVAL_SECONDS:-60}
+  PUBLISH_MAX_POLLS: ${PUBLISH_MAX_POLLS:-30}
+  PUBLISH_HTTP_CONNECT_TIMEOUT: ${PUBLISH_HTTP_CONNECT_TIMEOUT:-5}
+  PUBLISH_HTTP_READ_TIMEOUT: ${PUBLISH_HTTP_READ_TIMEOUT:-30}
+  PUBLISH_HTTP_TOTAL_DEADLINE: ${PUBLISH_HTTP_TOTAL_DEADLINE:-60}
+  DISPATCH_LEASE_SECONDS: ${DISPATCH_LEASE_SECONDS:-120}
+  DISPATCH_TASK_TIME_LIMIT: ${DISPATCH_TASK_TIME_LIMIT:-240}
+  DISPATCH_HEALTH_INTERVAL: ${DISPATCH_HEALTH_INTERVAL:-1800}
+  # Audio
+  AUDIO_MAX_BYTES: ${AUDIO_MAX_BYTES:-31457280}
+  AUDIO_MAX_DURATION_SECONDS: ${AUDIO_MAX_DURATION_SECONDS:-600}
+  AUDIO_RENDER_TIMEOUT_SECONDS: ${AUDIO_RENDER_TIMEOUT_SECONDS:-300}
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "20m", max-file: "5"}
+
+x-app: &app
+  image: publishflow-api:${RELEASE_TAG:-latest}
+  environment: *app-env
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 30s
+  logging: *logging
+  networks: [data]
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+
+x-dispatch: &dispatch
+  <<: *app
+  environment:
+    <<: *app-env
+    DISPATCH_BROKER_URL: redis://:${REDIS_PASSWORD:?run scripts/bootstrap-env.sh --production}@redis:6379/0
+  mem_limit: 384m
+  pids_limit: 64
+
+services:
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data          # certificates
+      - caddy_config:/config
+    networks: [edge, outbound]
+    depends_on:
+      api: {condition: service_healthy}
+      web: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    image: publishflow-web:${RELEASE_TAG:-latest}
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args: {API_INTERNAL_URL: "http://api:8000"}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    mem_limit: 512m
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *logging
+
+  # One-shot: applies database migrations, then exits. Nothing else starts until it succeeded.
+  migrate:
+    <<: *app
+    build: {context: ./apps/api, dockerfile: Dockerfile}
+    command: ["sh", "-c", "flipos wait-for-db --timeout 60 && flipos migrate"]
+    restart: "no"
+    depends_on:
+      db: {condition: service_healthy}
+
+  api:
+    <<: *app
+    networks: [edge, data, outbound]      # outbound: Meta sign-in and R2
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  # Checks uploads and mixes audio (FFmpeg in limited subprocesses). Needs outbound access for R2 only.
+  media-worker:
+    <<: *app
+    command: ["flipos", "media-worker"]
+    environment:
+      <<: *app-env
+      MEDIA_SCRATCH_DIR: /tmp/flipos-media
+    tmpfs: ["/tmp:size=1g,mode=1777"]
+    networks: [data, outbound]
+    mem_limit: 2560m
+    cpus: 2
+    pids_limit: 128
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "grep -aq media-worker /proc/[0-9]*/cmdline"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  dispatch-sweeper:
+    <<: *dispatch
+    command: ["flipos", "dispatch-loop", "--role", "sweep"]
+    healthcheck: &beat
+      test: ["CMD-SHELL", "for f in /tmp/flipos-dispatch-*.beat; do [ -f $$f ] && [ $$(( $$(date +%s) - $$(stat -c %Y $$f) )) -lt 60 ] && exit 0; done; exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+
+  dispatch-relay:
+    <<: *dispatch
+    command: ["flipos", "dispatch-loop", "--role", "relay"]
+    healthcheck: *beat
+
+  dispatch-watchdog:
+    <<: *dispatch
+    command: ["flipos", "dispatch-loop", "--role", "watchdog"]
+    networks: [data, outbound]            # outbound: periodic connection health
+    healthcheck: *beat
+
+  dispatch-worker:
+    <<: *dispatch
+    command: ["flipos", "dispatch-worker", "--concurrency", "2", "--pool", "prefork"]
+    networks: [data, outbound]            # outbound: Meta and R2
+    mem_limit: 768m
+    pids_limit: 96
+    stop_grace_period: 270s               # let a request that is already on its way finish (task limit 240 s)
+    healthcheck: *beat
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-flipos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-flipos}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [data]
+    shm_size: 128m
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-flipos} -d ${POSTGRES_DB:-flipos}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  # Wake-up messages only; PostgreSQL holds all state, so Redis needs no persistence or backup.
+  redis:
+    image: redis:8-alpine@sha256:ba6e394f6acc2a695ef1b6944f161b9ca813711739be68319fa0db3470673f1d
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        printf 'requirepass %s\nsave ""\nappendonly no\nprotected-mode yes\nmaxmemory 128mb\nmaxmemory-policy noeviction\n' "$$REDIS_PASSWORD" | exec redis-server -
+    networks: [data]
+    init: true
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli -h 127.0.0.1 ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  edge: {internal: true}       # proxy <-> web and api
+  data: {internal: true}       # database and Redis: no internet, no host ports
+  outbound: {}                 # only the services that call Meta or R2, and the proxy
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

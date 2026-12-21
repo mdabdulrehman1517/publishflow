@@ -12,8 +12,8 @@ import {
 const RETURN_PATH = "/settings/instagram";
 
 const STATE_STYLES: Record<string, string> = {
-  disabled: "bg-stone-200 text-stone-800",
-  not_connected: "bg-stone-100 text-stone-700",
+  disabled: "bg-zinc-200 text-zinc-800",
+  not_connected: "bg-zinc-100 text-zinc-700",
   connected: "bg-emerald-100 text-emerald-900",
   temporarily_unavailable: "bg-amber-100 text-amber-900",
   reconnect_required: "bg-red-100 text-red-900",
@@ -21,13 +21,13 @@ const STATE_STYLES: Record<string, string> = {
 
 function Capabilities({ caps }: { caps: Record<string, Capability> }) {
   const entries = Object.entries(caps);
-  if (entries.length === 0) return <span className="text-stone-500">none reported</span>;
+  if (entries.length === 0) return <span className="text-zinc-500">none reported</span>;
   return (
     <ul className="space-y-0.5">
       {entries.map(([k, c]) => (
         <li key={k} data-testid={`cap-${k}`}>
           {c.allowed ? "✓" : "✗"} {CAPABILITY_LABELS[k] ?? k}
-          {!c.allowed && c.reason ? <span className="text-stone-500"> · {c.reason}</span> : null}
+          {!c.allowed && c.reason ? <span className="text-zinc-500"> · {c.reason}</span> : null}
         </li>
       ))}
     </ul>
@@ -125,7 +125,7 @@ export default function InstagramPanel() {
   });
 
   if (loadError) return <p role="alert" className="text-red-700">{loadError}</p>;
-  if (!status) return <p className="text-stone-500">Loading…</p>;
+  if (!status) return <p className="text-zinc-500">Loading…</p>;
 
   const can = (a: string) => status.allowed_actions.includes(a);
   const conn = status.connection;
@@ -133,66 +133,75 @@ export default function InstagramPanel() {
   const simulated = status.provider_mode === "simulated";
 
   return (
-    <section className="space-y-4" data-testid="instagram-panel">
+    <section className="max-w-3xl space-y-4" data-testid="instagram-panel">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-lg font-semibold">Instagram connection</h1>
-        <span data-testid="connection-state" className={`rounded px-2 py-0.5 text-sm font-medium ${STATE_STYLES[status.state]}`}>
+        <h1 className="text-2xl font-semibold tracking-tight">Instagram account</h1>
+        <span data-testid="connection-state" className={`pill ${STATE_STYLES[status.state]}`}>
           {STATE_LABELS[status.state]}
         </span>
         {simulated && (
-          <span data-testid="simulated-badge" className="rounded bg-violet-100 px-2 py-0.5 text-sm font-medium text-violet-900">
+          <span data-testid="simulated-badge" className="pill bg-amber-50 text-amber-900">
             Simulated provider · not a real Instagram account
           </span>
         )}
-        <span className="rounded bg-amber-100 px-2 py-0.5 text-sm font-medium text-amber-900">Publishing disabled</span>
+        <span className={`pill ${status.live_publishing_enabled ? "bg-teal-100 text-teal-900" : "bg-amber-100 text-amber-900"}`}>{status.live_publishing_enabled ? "Publishing on" : "Publishing disabled"}</span>
       </div>
-      <p className="text-sm text-stone-600" data-testid="provider-label">{status.provider_label}</p>
+      {simulated && <p className="text-sm text-zinc-600" data-testid="provider-label">{status.provider_label}</p>}
 
       {banner && (
         <p role={banner.tone === "error" ? "alert" : "status"} data-testid="banner"
-          className={`rounded border p-3 text-sm ${banner.tone === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-sky-200 bg-sky-50 text-sky-900"}`}>
+          className={`rounded-lg border p-3 text-sm ${banner.tone === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-sky-200 bg-sky-50 text-sky-900"}`}>
           {banner.text}
         </p>
       )}
 
       {status.state === "disabled" && (
-        <p className="rounded border border-stone-200 bg-white p-3 text-sm text-stone-600">
-          No Instagram provider is enabled on this server. Drafts still work. To try the simulated round trip locally,
-          see docs/instagram/connections.md.
+        <p className="card p-4 text-sm text-zinc-600">
+          Instagram is not set up on this server yet. You can already write posts and prepare media. Ask your administrator
+          to finish the setup.
         </p>
       )}
 
       {status.last_attempt?.failure_code && !sel && (
-        <div className="rounded border border-stone-200 bg-white p-3 text-sm" data-testid="last-attempt">
+        <div className="card p-4 text-sm" data-testid="last-attempt">
           <p>Last attempt: {status.last_attempt.message ?? reasonMessage(status.last_attempt.failure_code)}</p>
           {status.last_attempt.missing_scopes.length > 0 && (
-            <p className="mt-1 text-stone-600">Missing permissions: {status.last_attempt.missing_scopes.join(", ")}</p>
+            <p className="mt-1 text-zinc-600">Missing permissions: {status.last_attempt.missing_scopes.join(", ")}</p>
           )}
         </div>
       )}
 
       {conn && (
-        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded border border-stone-200 bg-white p-4 text-sm" data-testid="connection-details">
-          <dt className="text-stone-500">Account</dt>
+        <div className="card">
+        <div className="flex items-center gap-3 border-b border-zinc-100 p-5">
+          <span aria-hidden="true" className="flex h-12 w-12 items-center justify-center rounded-full bg-brand-600 text-lg font-semibold text-white uppercase">{(conn.username ?? "?")[0]}</span>
+          <div>
+            <p className="font-semibold">{conn.page_name ?? conn.username ?? "Instagram account"}</p>
+            <p className="text-sm text-zinc-500">{conn.simulated ? "Simulated account for demonstration. It does not exist on Instagram." : "Instagram account"}</p>
+          </div>
+        </div>
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2.5 p-5 text-sm" data-testid="connection-details">
+          <dt className="text-zinc-500">Account</dt>
           <dd data-testid="connected-username">@{conn.username ?? "unknown"}{conn.simulated ? " (simulated)" : ""}</dd>
-          <dt className="text-stone-500">Type</dt><dd>{conn.account_type ?? "unknown"}</dd>
-          <dt className="text-stone-500">Page</dt><dd>{conn.page_name ?? "unknown"}</dd>
-          <dt className="text-stone-500">Allowed actions</dt><dd><Capabilities caps={conn.capabilities} /></dd>
-          <dt className="text-stone-500">Permissions</dt><dd>{conn.granted_scopes.join(", ") || "none"}</dd>
-          <dt className="text-stone-500">Access expires</dt><dd data-testid="token-expiry">{expiryText(conn.token_expires_at, conn.token_expiry_known)}</dd>
-          <dt className="text-stone-500">Last check</dt>
+          <dt className="text-zinc-500">Type</dt><dd className="capitalize">{conn.account_type?.toLowerCase() ?? "unknown"}</dd>
+          <dt className="text-zinc-500">Page</dt><dd>{conn.page_name ?? "unknown"}</dd>
+          <dt className="text-zinc-500">Allowed actions</dt><dd><Capabilities caps={conn.capabilities} /></dd>
+          <dt className="text-zinc-500">Permissions</dt><dd>{conn.granted_scopes.join(", ") || "none"}</dd>
+          <dt className="text-zinc-500">Access expires</dt><dd data-testid="token-expiry">{expiryText(conn.token_expires_at, conn.token_expiry_known)}</dd>
+          <dt className="text-zinc-500">Last check</dt>
           <dd>{conn.last_health_at ? `${conn.last_health_status ?? ""} · ${new Date(conn.last_health_at).toLocaleString()}` : "never"}</dd>
         </dl>
+        </div>
       )}
 
       {sel && (
-        <form className="space-y-3 rounded border border-stone-300 bg-white p-4" data-testid="chooser"
+        <form className="card space-y-4 p-5" data-testid="chooser"
           onSubmit={(e) => { e.preventDefault(); void choose(); }}>
           <fieldset>
             <legend className="mb-2 font-medium">Choose the Instagram account for {client.name}</legend>
             <ul className="space-y-2">
               {sel.candidates.map((c, i) => (
-                <li key={c.handle ?? `ineligible-${i}`} className={`rounded border p-2 text-sm ${c.eligible ? "border-stone-200" : "border-stone-100 bg-stone-50 text-stone-500"}`}>
+                <li key={c.handle ?? `ineligible-${i}`} className={`rounded-lg border p-3 text-sm ${c.eligible ? "border-zinc-200" : "border-zinc-100 bg-zinc-50 text-zinc-500"}`}>
                   <label className="flex items-start gap-2">
                     <input type="radio" name="candidate" disabled={!c.eligible || !c.handle} checked={handle !== null && handle === c.handle}
                       onChange={() => setHandle(c.handle)} aria-label={`@${c.username ?? "unknown"}`} />
@@ -207,7 +216,7 @@ export default function InstagramPanel() {
             </ul>
           </fieldset>
           {sel.skipped_incomplete > 0 && (
-            <p className="text-xs text-stone-500">{sel.skipped_incomplete} result(s) were incomplete and are not shown.</p>
+            <p className="text-xs text-zinc-500">{sel.skipped_incomplete} result(s) were incomplete and are not shown.</p>
           )}
           {sel.replaces_username && (
             <label className="flex items-center gap-2 text-sm">
@@ -217,13 +226,13 @@ export default function InstagramPanel() {
           )}
           <div className="flex gap-2">
             <button disabled={busy !== null || !handle || (!!sel.replaces_username && !confirmReplace)}
-              className="rounded bg-stone-900 px-3 py-1.5 text-white disabled:opacity-40">
+              className="btn btn-primary">
               {busy === "select" ? "Connecting…" : "Connect selected account"}
             </button>
             <button type="button" onClick={() => void cancelChoice()} disabled={busy !== null}
-              className="rounded border border-stone-300 px-3 py-1.5 disabled:opacity-40">Cancel</button>
+              className="btn">Cancel</button>
           </div>
-          <p className="text-xs text-stone-500">This choice expires at {new Date(sel.expires_at).toLocaleTimeString()}.</p>
+          <p className="text-xs text-zinc-500">This choice expires at {new Date(sel.expires_at).toLocaleTimeString()}.</p>
         </form>
       )}
 
@@ -231,50 +240,50 @@ export default function InstagramPanel() {
         <div className="flex flex-wrap gap-2">
           {can("connect") && (
             <button onClick={() => void connect()} disabled={busy !== null}
-              className="rounded bg-stone-900 px-3 py-1.5 text-white disabled:opacity-40">
+              className="btn btn-primary">
               {busy === "connect" ? "Opening consent…" : simulated ? "Connect simulated account" : "Connect"}
             </button>
           )}
           {can("reconnect") && (
             <button onClick={() => void connect()} disabled={busy !== null}
-              className="rounded border border-stone-300 px-3 py-1.5 disabled:opacity-40">
+              className="btn">
               {busy === "connect" ? "Opening consent…" : "Reconnect"}
             </button>
           )}
           {can("check") && (
             <button onClick={() => void check()} disabled={busy !== null}
-              className="rounded border border-stone-300 px-3 py-1.5 disabled:opacity-40">
+              className="btn">
               {busy === "check" ? "Checking…" : "Check connection"}
             </button>
           )}
           {can("disconnect") && !confirmDisconnect && (
             <button onClick={() => setConfirmDisconnect(true)} disabled={busy !== null}
-              className="rounded border border-red-300 px-3 py-1.5 text-red-800 disabled:opacity-40">Disconnect…</button>
+              className="btn btn-danger">Disconnect…</button>
           )}
         </div>
       )}
 
       {confirmDisconnect && conn && (
-        <div role="alertdialog" aria-label="Confirm disconnect" className="space-y-2 rounded border border-red-200 bg-red-50 p-3 text-sm">
+        <div role="alertdialog" aria-label="Confirm disconnect" className="space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm">
           <p>Disconnect @{conn.username} from {client.name}? Stored credentials are deleted. Drafts are not moved or deleted.</p>
           <div className="flex gap-2">
             <button onClick={() => void disconnect()} disabled={busy !== null}
-              className="rounded bg-red-700 px-3 py-1.5 text-white disabled:opacity-40">
+              className="btn border-red-700 bg-red-700 text-white hover:bg-red-800">
               {busy === "disconnect" ? "Disconnecting…" : "Yes, disconnect"}
             </button>
             <button onClick={() => setConfirmDisconnect(false)} disabled={busy !== null}
-              className="rounded border border-stone-300 px-3 py-1.5">Keep connection</button>
+              className="btn">Keep connection</button>
           </div>
         </div>
       )}
 
       {status.allowed_actions.length === 0 && status.state !== "disabled" && (
-        <p className="text-sm text-stone-600" data-testid="role-note">
+        <p className="text-sm text-zinc-600" data-testid="role-note">
           Your role ({client.role}) can view this connection but not change it.
         </p>
       )}
-      <p className="text-xs text-stone-500">
-        Connecting an account never schedules or publishes anything. Live publishing is disabled on this server.
+      <p className="text-xs text-zinc-500">
+        Connecting an account never schedules or publishes anything.{status.live_publishing_enabled ? " Posts you schedule to this account are published on Instagram." : " Publishing is switched off for now."}
       </p>
     </section>
   );

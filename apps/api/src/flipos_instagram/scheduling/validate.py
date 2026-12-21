@@ -89,12 +89,21 @@ def target_problems(conn: InstagramConnection | None, fmt: str | None = None) ->
         return [Problem("not_connected", "destination", "No Instagram account is connected for this client.",
                         "Connect an account under Instagram settings, then review again.")]
     if conn.environment == "live":
-        return [Problem("live_target_unsupported", "destination", "Live Instagram destinations cannot be "
-                        "scheduled here: live publishing is disabled.", "Use the simulated provider locally.")]
-    if conn.environment != "simulated" or not conn.provider_account_id.startswith("sim:"):
+        if s.instagram_provider_mode != "live":
+            return [Problem("live_target_unsupported", "destination", "This server is not running in live mode, so a "
+                            "live Instagram account cannot be scheduled.", "Use the server that is configured for it.")]
+        if not s.live_publishing_enabled:   # startup already refused it with anything missing
+            return [Problem("live_publishing_disabled", "destination", "Real Instagram publishing is switched off on "
+                            "this server, so nothing can be scheduled to a live account.",
+                            "Keep this as a draft. An operator can run `flipos config-check` to see what is missing.")]
+        if conn.provider_account_id not in s.live_approved_account_ids or conn.provider_account_id.startswith("sim:"):
+            return [Problem("destination_not_approved", "destination", "This Instagram account is not on the approved "
+                            "list for real publishing.",
+                            "Ask an operator to add its id to LIVE_APPROVED_INSTAGRAM_ACCOUNT_IDS.")]
+    elif conn.environment != "simulated" or not conn.provider_account_id.startswith("sim:"):
         return [Problem("target_not_schedulable", "destination", "This account is a placeholder, not a "
                         "connected account.", "Connect an account under Instagram settings.")]
-    if s.instagram_provider_mode != "simulated":
+    elif s.instagram_provider_mode != "simulated":
         return [Problem("simulation_not_enabled", "destination", "The simulated provider is not enabled on this "
                         "server, so its accounts cannot be scheduled.",
                         "Start the stack with INSTAGRAM_PROVIDER_MODE=simulated, or keep this as a draft.")]

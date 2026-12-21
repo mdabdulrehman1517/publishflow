@@ -482,8 +482,8 @@ def test_disabled_mode_keeps_sign_in_and_drafts_working_and_blocks_connection(wo
     ({"APP_ENV": "production", "COOKIE_SECURE": "true", "INSTAGRAM_PROVIDER_MODE": "simulated"}, "not allowed"),
     ({"INSTAGRAM_PROVIDER_MODE": "simulated", "META_APP_SECRET": "x" * 32}, "must not be combined"),
     ({"INSTAGRAM_PROVIDER_MODE": "simulated", "META_APP_ID": "123"}, "must not be combined"),
-    ({"INSTAGRAM_PROVIDER_MODE": "live"}, "refused"),
-    ({"LIVE_PUBLISHING_ENABLED": "true"}, "must stay false"),
+    ({"INSTAGRAM_PROVIDER_MODE": "live"}, "META_APP_ID is not set"),
+    ({"LIVE_PUBLISHING_ENABLED": "true"}, "LIVE_PUBLISHING_ENABLED=true is refused"),
     ({"PUBLIC_WEB_ORIGIN": "http://web:3000"}, "PUBLIC_WEB_ORIGIN"),
 ])
 def test_unsafe_provider_configurations_refuse_to_start(monkeypatch, env, match):

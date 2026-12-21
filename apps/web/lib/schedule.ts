@@ -31,7 +31,7 @@ export type Preview = {
   counts: Record<string, number>;
   destination: { connection_id: string; environment: string; account_id: string; connection_generation: number; handle: string | null };
   requires_approval: boolean; status_after_commit: "PENDING" | "AWAITING_APPROVAL"; expires_at: string;
-  rows: PreviewRow[]; rows_total: number; limit: number; offset: number; posts_created: 0; simulation_only: true;
+  rows: PreviewRow[]; rows_total: number; limit: number; offset: number; posts_created: 0; simulation_only: boolean;
 };
 export type Batch = {
   id: string; preview_id: string; idempotency_key: string; file_name: string | null; requires_approval: boolean;
@@ -100,14 +100,14 @@ export function ambiguousOffsets(p: Problem | undefined): string[] {
 // ---- Prompt 5: background dispatch view (server-rendered; the UI only formats it) --------------------
 export type DispatchTone = "neutral" | "info" | "warn" | "error" | "success";
 export type DispatchView = {
-  state: string; label: string; tone: DispatchTone; simulated: true;
+  state: string; label: string; tone: DispatchTone; simulated: boolean;
   prepare_at: string | null; due_at: string | null; deadline_at: string | null;
   prepared_at: string | null; handed_off_at: string | null; missed_at: string | null;
   next_action: string | null; next_action_at: string | null; reason: string | null;
   last_step: string | null; last_step_status: string | null; last_error_code: string | null;
   attempts: number; deliveries: number; retry_at: string | null; allowed: string[]; dispatcher_enabled: boolean;
-  // Prompt 6 (simulated publishing; present only for posts authorized to publish to the LOCAL simulator)
-  publish_mode?: "simulated" | null; publish_stage?: string | null; publish_reason?: string | null;
+  // Present only for posts authorized to publish: to the LOCAL simulator, or to Instagram on a live server.
+  publish_mode?: "simulated" | "live" | null; permalink?: string | null; publish_stage?: string | null; publish_reason?: string | null;
   containers?: PublishContainer[]; intent?: PublishIntent | null; provider_media_id?: string | null;
   published_at?: string | null; publish_confirmed_at?: string | null;
   reconcile_reads?: number; reconcile_budget?: number; can_reconcile?: boolean;
@@ -118,7 +118,7 @@ export type PublishIntent = {
   outcome_code: string | null;
 };
 export type DispatchStatus = {
-  simulation_only: true; publishing_disabled: true; dispatch_enabled: boolean; config_problem: string | null;
+  simulation_only: boolean; publishing_disabled: boolean; dispatch_enabled: boolean; config_problem: string | null;
   posts_by_status: Record<string, number>; oldest_due_age_s: number | null; actions_by_status: Record<string, number>;
   expired_claims: number; outbox_by_status: Record<string, number>; oldest_unsent_outbox_age_s: number | null;
   missed: number; blocked: number; needs_review: number; retry_wait: number; reconciliation_required: number;
@@ -130,7 +130,7 @@ export type DispatchStatus = {
  *  rendered next to the "simulation · no real Instagram post" badge (DispatchState); a Phase 5 handoff is
  *  never success. */
 export const TONE_CLASS: Record<DispatchTone, string> = {
-  neutral: "bg-stone-100 text-stone-800",
+  neutral: "bg-zinc-100 text-zinc-800",
   info: "bg-sky-100 text-sky-900",
   warn: "bg-amber-100 text-amber-900",
   error: "bg-red-100 text-red-900",
@@ -158,14 +158,21 @@ const REASONS: Record<string, string> = {
   connection_generation_changed: "The account was reconnected; reschedule to confirm it",
   approval_missing: "Needs approval", storage_unavailable: "Media storage was unavailable",
   delivery_exhausted: "Could not be delivered to a worker", attempts_exhausted: "Preparation kept failing",
-  quota_exhausted: "The simulated account's publishing quota is used up; waiting",
+  quota_exhausted: "The account's publishing quota is used up; waiting",
   quota_unavailable: "The quota could not be read; waiting (no quota is guessed)",
   quota_shape_changed: "The quota answer had an unexpected shape; waiting",
   quota_stale: "The quota reading is out of date; re-reading",
-  container_processing_timeout: "The simulated container never finished processing",
+  container_processing_timeout: "The media container never finished processing",
   sender_lost: "The sender stopped after the request may have left; checking by reads only",
   held_reconcile_exhausted: "Read-only checks are used up; a reconcile request is needed",
-  provider_disabled: "Publishing to the simulator is not enabled",
+  dispatch_disabled: "Starts after Instagram is set up",
+  provider_disabled: "Publishing is not enabled on this server",
+  live_publishing_disabled: "Real publishing is switched off on this server",
+  destination_not_approved: "This account is not on the approved list for real publishing",
+  audio_processing: "A new version of the audio is still being created",
+  audio_not_ready: "The video with the selected audio is not finished",
+  audio_media_mismatch: "The attached media is not the video with the selected audio",
+  instagram_audio_unavailable: "The selected Instagram audio is not available",
 };
 
 /** Plain-language stage of a simulated publication (server codes; unknown codes are shown as-is). */

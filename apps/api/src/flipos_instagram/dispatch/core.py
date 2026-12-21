@@ -147,6 +147,9 @@ def check(db: Session, post: ScheduledPost, conn: InstagramConnection | None, ta
                                   live_publishing_enabled=s.live_publishing_enabled,
                                   statuses=STEP_STATUSES[(step, phase)], gate_at=gate, deadline=deadline(post),
                                   provider_mode=s.instagram_provider_mode)
+    if conn is not None and conn.environment == "live" and (result.eligible or result.reason == "not_due") \
+            and conn.provider_account_id not in s.live_approved_account_ids:
+        return eligibility.Eligibility(False, "destination_not_approved")   # company allowlist, re-read at every step
     return eligibility.refine(result, conn)
 
 

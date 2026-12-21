@@ -2,6 +2,46 @@
 
 ## Current phase
 
+**Deployment readiness (2026-12-21): built locally, not deployed, not verified against Cloudflare or Meta.** Next step for a
+person: add the credentials and follow [deployment.md](deployment.md). The Prompt 5 text below is kept as it was.
+
+## Deployment readiness record (2026-12-21)
+
+### What exists now
+
+- Real Facebook Login provider: sign-in, encrypted tokens, account discovery, image, carousel, Reel, Story, quota, status
+  checks. Real publishing needs four separate switches and an approved account id; it is off by default.
+- Cloudflare R2: private bucket, exact signed uploads, signed delivery links, `r2-check` and `r2-cors`.
+- Audio: company music library, mixing in the media worker, image to Reel, and Instagram's own audio behind a switch.
+- `flipos config-check` lists missing settings by name. `create-client` and `create-admin` replace the sample login.
+- `compose.production.yaml`, production Dockerfiles, Caddy, `scripts/production.sh`. Migration `0007`.
+
+### Checks run
+
+| Check | Result |
+|---|---|
+| API suite, 5 parallel parts | failures only in the tests listed below; each was fixed and passed when run again by itself. The whole suite was not run again afterwards |
+| New tests: live provider and R2 against mocks, audio with real FFmpeg, configuration | pass |
+| `ruff check src tests` | pass |
+| Web type check, 35 unit tests, production build | pass |
+| Web production server with development packages removed | starts, `/login` answers 200 |
+| `docker compose config` for development and production | pass |
+| Production images and the running production stack | **not verified**: the image build stopped because the computer's disk was full |
+| Browser check of the new Audio section | **not run** |
+| Real R2 bucket, real Meta app, real Instagram post | **not run**: no credentials |
+
+### Failures found on the way
+
+- Two old tests failed on the unchanged code as well: two simultaneous "upload complete" calls could answer 409 (a real fault,
+  fixed in `media/uploads.py`), and an import test depended on today's date (test fixed).
+- The kill test T5-10 ended the worker too early under load; the test now waits for the right moment. T5-12 failed once under
+  heavy load and passed when repeated.
+- Mono sound was mixed 3 dB too quietly; found by the new volume test and fixed.
+
+---
+
+## Earlier phase
+
 **Prompt 5: durable background scheduling and crash recovery (simulation only). Complete locally. Stop here.** Next is Prompt 6. Live publishing remains disabled.
 `INSTAGRAM_PROVIDER_MODE=disabled` and `DISPATCH_ENABLED=false` are the defaults and what the dev stack runs. The dev database is migrated to `0005`. No Meta, R2, cloud or company credentials were used. No remote, push, deployment, message or provider call was made. A scheduled post can now be prepared locally and handed off at its due time to `AWAITING_PUBLISHER`; that is **not** published. Evidence comes in five kinds, never mixed:
 - **simulated OAuth and simulated destinations** (Prompts 2, 4 and 5);

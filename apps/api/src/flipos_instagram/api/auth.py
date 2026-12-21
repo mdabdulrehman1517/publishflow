@@ -39,7 +39,8 @@ def _session_out(db, auth_user: User, session: AuthSession) -> SessionOut:
         ],
         active_client_id=session.active_client_id,
         csrf_token=csrf_token_for(session.id),
-        instagram_provider_mode="simulated" if get_settings().provider_enabled else "disabled",
+        instagram_provider_mode=get_settings().instagram_provider_mode,
+        live_publishing_enabled=get_settings().live_publishing_enabled,
     )
 
 

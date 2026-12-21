@@ -62,7 +62,8 @@ log = logging.getLogger("flipos.connections")
 LOCK_NAMESPACE = 727_002
 CALLBACK_PATH = "/api/instagram/callback"
 DEFAULT_RETURN = "/settings/instagram"
-ELIGIBLE_TYPES = ("BUSINESS", "CREATOR")
+# PROFESSIONAL: the live API confirms a professional account without saying whether it is Business or Creator.
+ELIGIBLE_TYPES = ("BUSINESS", "CREATOR", "PROFESSIONAL")
 STATE_BY_STATUS = {"ACTIVE": "connected", "TEMP_UNAVAILABLE": "temporarily_unavailable",
                    "NEEDS_REAUTH": "reconnect_required"}
 
@@ -74,7 +75,8 @@ INELIGIBLE_MESSAGES = {
     "unsupported_account_type": "This Instagram account type is not supported on this connection path.",
 }
 CAPABILITY_REASONS = {
-    "story": "Stories are not available for this account on this connection path.",
+    "story": "Stories are not available for this account on this connection path. They need a Business account "
+             "(on a live server, an operator confirms this with INSTAGRAM_STORIES_ENABLED).",
     "feed_image": "Feed image posts are not available for this account.",
 }
 FAILURE_MESSAGES = {
@@ -280,21 +282,26 @@ def _retire(db: Session, conn: InstagramConnection, reason: str) -> None:
     db.execute(delete(ConnectionCredential).where(ConnectionCredential.connection_id == conn.id))
 
 
-def _store_credential(db: Session, ring: KeyRing, conn: InstagramConnection, token: str, kind: str) -> None:
+def _store_credential(db: Session, ring: KeyRing, conn: InstagramConnection, token: str, kind: str,
+                      *, user_token: str | None = None) -> None:
+    """Replace the stored credential. ``user_token`` (live only) is kept beside a Page token because Instagram's
+    audio library accepts nothing else; publishing always uses the Page token."""
     db.execute(delete(ConnectionCredential).where(ConnectionCredential.connection_id == conn.id))
-    cid = uuid.uuid4()
-    envelope = ring.encrypt(token, aad_for(f"credential:{kind}", conn.client_id, conn.id))
-    db.add(ConnectionCredential(id=cid, client_id=conn.client_id, connection_id=conn.id,
-                                connection_generation=conn.generation, token_kind=kind,
-                                key_id=key_id_of(envelope), ciphertext=envelope))
+    for k, value in ((kind, token), ("user", user_token if kind == "page" else None)):
+        if not value:
+            continue
+        envelope = ring.encrypt(value, aad_for(f"credential:{k}", conn.client_id, conn.id))
+        db.add(ConnectionCredential(id=uuid.uuid4(), client_id=conn.client_id, connection_id=conn.id,
+                                    connection_generation=conn.generation, token_kind=k,
+                                    key_id=key_id_of(envelope), ciphertext=envelope))
 
 
-def _load_credential(db: Session, ring: KeyRing, conn: InstagramConnection) -> str | None:
-    cred = db.execute(
-        select(ConnectionCredential).where(ConnectionCredential.connection_id == conn.id,
+def _load_credential(db: Session, ring: KeyRing, conn: InstagramConnection, kind: str | None = None) -> str | None:
+    q = select(ConnectionCredential).where(ConnectionCredential.connection_id == conn.id,
                                            ConnectionCredential.client_id == conn.client_id)
-        .order_by(ConnectionCredential.token_kind)  # 'page' before 'user'
-    ).scalars().first()
+    if kind is not None:
+        q = q.where(ConnectionCredential.token_kind == kind)
+    cred = db.execute(q.order_by(ConnectionCredential.token_kind)).scalars().first()  # 'page' before 'user'
     if cred is None:
         return None
     return _decrypt(ring, cred.ciphertext, aad_for(f"credential:{cred.token_kind}", conn.client_id, conn.id))
@@ -366,10 +373,12 @@ def status(db: Session, ctx: ClientContext) -> ConnectionStatusOut:
     db.commit()
     conn = live_connection(db, ctx.client.id)
     state = "disabled" if not enabled else (STATE_BY_STATUS[conn.status] if conn else "not_connected")
-    label = ("Disabled: no provider is configured" if not enabled
-             else "Simulated provider (local, synthetic; provisional Facebook Login flow)")
+    label = {"disabled": "Disabled: no provider is configured",
+             "simulated": "Simulated provider (local, synthetic; provisional Facebook Login flow)",
+             "live": "Instagram through Meta Facebook Login"}[s.instagram_provider_mode]
     return ConnectionStatusOut(
-        client_id=ctx.client.id, provider_mode="simulated" if enabled else "disabled", provider_label=label,
+        client_id=ctx.client.id, provider_mode=s.instagram_provider_mode, provider_label=label,
+        live_publishing_enabled=s.live_publishing_enabled,
         state=state, connection=connection_out(conn) if conn else None,
         selection=_selection_for(db, ctx) if enabled else None,
         last_attempt=_last_attempt(db, ctx) if enabled else None,
@@ -522,6 +531,9 @@ def handle_callback(db: Session, request: Request, *, state: str | None, code: s
     except (registry.ProviderDisabled, ProviderError, TokenKeyUnavailable, TokenDecryptError):
         return _fail(db, attempt, "token_key_unavailable" if get_settings().provider_enabled else "provider_denied")
 
+    if adapter.environment != attempt.environment:   # the server was switched while the person was away
+        return _fail(db, attempt, "provider_denied")
+
     # 4. Server-side exchange and discovery (no DB lock held during network calls).
     try:
         grant = adapter.exchange_code(code=code, code_verifier=verifier, redirect_uri=callback_uri())
@@ -602,7 +614,7 @@ def select_account(db: Session, ctx: ClientContext, attempt_id: uuid.UUID, handl
     adapter = _adapter()
     ring = _ring()
     attempt = _own_attempt(db, ctx, attempt_id)
-    if attempt.status != "AWAITING_SELECTION":
+    if attempt.status != "AWAITING_SELECTION" or attempt.environment != adapter.environment:
         raise AppError(409, ErrorCode.ATTEMPT_NOT_OPEN, FAILURE_MESSAGES.get(attempt.failure_code or "",
                        "This connection attempt is no longer open. Start again."),
                        details={"status": attempt.status})
@@ -624,7 +636,11 @@ def select_account(db: Session, ctx: ClientContext, attempt_id: uuid.UUID, handl
                        f"This client is connected to @{current.display_username}. Confirm to replace it; "
                        "existing drafts keep their original account.",
                        details={"current_username": current.display_username})
+    user_token = None
     if cand.page_token_ct:
+        if adapter.environment == "live":
+            user_token = _decrypt(ring, attempt.candidate_token_ct or "",
+                                  aad_for("user_token", ctx.client.id, attempt.id))
         token, kind = _decrypt(ring, cand.page_token_ct, aad_for("page_token", ctx.client.id, cand.id)), "page"
     else:
         token, kind = _decrypt(ring, attempt.candidate_token_ct or "",
@@ -696,7 +712,7 @@ def select_account(db: Session, ctx: ClientContext, attempt_id: uuid.UUID, handl
         conn.generation = conn.generation + 1
         event = "connection.reconnected"
     db.flush()
-    _store_credential(db, ring, conn, token, kind)
+    _store_credential(db, ring, conn, token, kind, user_token=user_token)
     _close_attempt(db, attempt, "COMPLETED", None)
     _audit(db, ctx.client.id, ctx.user.id, event,
            {"connection_id": str(conn.id), "username": conn.display_username, "account_type": conn.account_type,

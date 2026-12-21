@@ -67,7 +67,9 @@ def update(draft_id: uuid.UUID, body: DraftUpdate, ctx: ClientMutationDep, db: D
 
     def execute() -> Outcome:
         out = svc.update_draft(db, ctx, draft_id, body.caption, body.expected_revision, _rid(request),
-                               fmt=body.format, fmt_given="format" in body.model_fields_set, media=body.media)
+                               fmt=body.format, fmt_given="format" in body.model_fields_set, media=body.media,
+                               audio=body.audio.stored() if body.audio else None,
+                               audio_given="audio" in body.model_fields_set)
         return Outcome(200, out.model_dump(mode="json"), "scheduled_post", out.id)
 
     outcome, replayed = run_idempotent(

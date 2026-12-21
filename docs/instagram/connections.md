@@ -162,6 +162,8 @@ Old records stay readable throughout, because every configured key can decrypt.
 
 ## Not verified (needs the app owner)
 
+The Facebook Login adapter for real accounts exists since 2026-12-21: see [live-meta.md](live-meta.md).
+
 A simulated pass does not establish live readiness. Before any live work, the owner must supply
 these nonsecret facts: the **login product** (Facebook Login with a Page, or Instagram Login), the
 **approved permissions**, the **Graph API version**, whether the **test account** is eligible

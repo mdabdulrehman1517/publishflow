@@ -14,6 +14,7 @@ def make_engine(url: str | None = None) -> Engine:
     return create_engine(
         url or s.database_url,
         pool_pre_ping=True,
+        hide_parameters=True,   # error messages never carry values (emails, tokens) into the logs
         connect_args={"connect_timeout": s.db_connect_timeout_seconds},
         future=True,
     )

@@ -30,7 +30,7 @@ from ..models import (
 from ..settings import get_settings
 from . import clock
 
-EXPECTED_HEAD = "0006"
+EXPECTED_HEAD = "0007"
 COMPONENTS = ("sweep", "relay", "watchdog", "worker")
 
 
@@ -109,7 +109,7 @@ def summary(db: Session, client_id: uuid.UUID | None = None) -> dict:
              for b in db.execute(select(DispatchHeartbeat).order_by(DispatchHeartbeat.component,
                                                                     DispatchHeartbeat.instance)).scalars()]
     return {
-        "simulation_only": True, "publishing_disabled": True,
+        "simulation_only": s.publish_target != "live", "publishing_disabled": not s.live_publishing_enabled,
         "dispatch_enabled": s.dispatch_enabled, "config_problem": s.dispatch_config_problem(),
         "posts_by_status": posts, "oldest_due_age_s": _age(now, oldest_due),
         "actions_by_status": actions, "expired_claims": expired,

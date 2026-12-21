@@ -93,7 +93,7 @@ STALE_REASONS = frozenset({"wrong_post", "not_pending", "stale_generation", "sta
 BLOCK_REASONS = frozenset({"target_missing", "target_changed", "target_not_schedulable", "target_unavailable",
                            "connection_generation_changed", "environment_mismatch", "live_publishing_disabled"})
 WAIT_REASONS = frozenset({"not_due", "target_temporarily_unavailable"})
-REVIEW_REASONS = frozenset({"approval_missing", "schedule_incomplete"})
+REVIEW_REASONS = frozenset({"approval_missing", "schedule_incomplete", "destination_not_approved"})
 
 
 def refine(result: Eligibility, conn: InstagramConnection | None) -> Eligibility:

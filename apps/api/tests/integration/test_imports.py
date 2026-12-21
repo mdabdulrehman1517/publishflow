@@ -9,6 +9,7 @@ import csv
 import io
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select, text, update
 
@@ -402,6 +403,10 @@ def test_t4_19_cleanup_respects_open_reviews_and_oversized_imports_are_refused(w
                                                                               db):
     _, s, cid, _dest, ids = _month(world, session_for, sim, monkeypatch)
     pv = _ok_preview(s, cid, ids)
+    # cleanup compares with the database clock; the frozen test clock is in the past by now
+    db.execute(update(ImportPreview).where(ImportPreview.id == pv["id"])
+               .values(expires_at=datetime.now(UTC) + timedelta(minutes=30)))
+    db.commit()
     storage = st.get_storage()
     rep = cleanup.run(db, storage, dry_run=False, scopes=("orphans",), client_id=uuid.UUID(cid), grace_hours=0)
     assert rep.orphan_assets_purged == [] and set(ids.values()) <= set(rep.kept_referenced)

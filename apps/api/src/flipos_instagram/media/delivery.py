@@ -4,9 +4,10 @@
     check(grant, fetcher) -> does the URL actually serve the verified bytes, right now?
 
 Revisions never store URLs: a post scheduled today for next month gets a NEW grant when it is prepared
-next month (T3-05). ``check`` is what a preparation step must call before handing a URL to a provider;
-any failure stops before publishing with an actionable code (T3-06). Only a fake fetcher and the local
-signed endpoint are exercised here. Real provider fetch compatibility is UNVERIFIED.
+next month (T3-05). Live publishing uses ``issue_live`` + ``verify_live`` (one signed link to one object in the
+configured private R2 bucket); the simulator uses ``issue_internal`` + ``verify_stream``. ``check`` is what a preparation step must call before handing a URL to a provider;
+any failure stops before publishing with an actionable code (T3-06). That Meta itself can fetch the link
+is UNVERIFIED until a real, authorized test post.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ class DeliveryGrant:
     content_type: str
     byte_size: int
     sha256: str
+    storage_key: str | None = None       # live grants only; never logged
 
 
 @dataclass
@@ -84,6 +86,7 @@ FAILURES = {
     "delivery_truncated": ("The media URL returned fewer bytes than the verified asset.", "Retry preparation later."),
     "delivery_origin_unapproved": ("The delivery URL does not use the approved internal origin.",
                                    "Check MEDIA_INTERNAL_BASE_URL."),
+    "delivery_backend_unsupported": ("Live delivery needs the private R2 bucket.", "Set STORAGE_BACKEND=r2."),
     "delivery_too_slow": ("The media transfer exceeded its time limit.", "Retry preparation later."),
 }
 
@@ -124,6 +127,69 @@ def issue_internal(db: Session, storage: st.Storage, *, client_id: uuid.UUID, as
                               base_url=origin)
     return DeliveryGrant(asset_id=a.id, url=url, method="GET", issued_at=now, expires_at=exp,
                          content_type=a.content_type, byte_size=a.byte_size, sha256=a.sha256)
+
+
+def issue_live(db: Session, storage: st.Storage, *, client_id: uuid.UUID, asset_id: uuid.UUID,
+               ttl_seconds: int | None = None) -> DeliveryGrant:
+    """A fresh signed GET for ONE verified, immutable asset of this client in the configured R2 bucket. This is the
+    only kind of address ever given to Meta; there is no path from user input to it."""
+    if not isinstance(storage, st.R2Storage):
+        raise _fail("delivery_backend_unsupported")
+    grant = issue(db, storage, client_id=client_id, asset_id=asset_id, ttl_seconds=ttl_seconds)
+    key = db.execute(select(UploadAsset.storage_key).where(UploadAsset.id == asset_id,
+                                                           UploadAsset.client_id == client_id)).scalar_one()
+    if grant.url.split("?", 1)[0] != storage.object_url(key):
+        raise _fail("delivery_origin_unapproved")
+    return DeliveryGrant(**{**grant.__dict__, "storage_key": key})
+
+
+def verify_live(grant: DeliveryGrant, http, storage: st.R2Storage, *, deadline_s: float = 15.0) -> dict:
+    """Check the link the way an outsider would use it, without downloading the object again: the address is exactly
+    our bucket and object, the stored size and type are the verified ones, and an anonymous one-range request is
+    served (no redirect, no page). The bytes were hashed when they became an asset and the key is never rewritten."""
+    import httpx
+
+    if clock.now() >= grant.expires_at:
+        raise _fail("delivery_expired")
+    if grant.storage_key is None or grant.url.split("?", 1)[0] != storage.object_url(grant.storage_key):
+        raise _fail("delivery_origin_unapproved")
+    try:
+        stored = storage.head(grant.storage_key)
+    except st.StorageError:
+        raise _fail("delivery_unreachable") from None
+    if stored is None:
+        raise _fail("delivery_not_found")
+    if stored[0] != grant.byte_size:
+        raise _fail("delivery_bytes_mismatch")
+    if stored[1].split(";")[0].strip().lower() != grant.content_type:
+        raise _fail("delivery_wrong_type")
+    end = min(grant.byte_size, RANGE_PROBE_BYTES) - 1
+    try:
+        with http.stream("GET", grant.url, headers={"Range": f"bytes=0-{end}"}, follow_redirects=False,
+                         timeout=min(deadline_s, 15.0)) as r:
+            if 300 <= r.status_code < 400:
+                raise _fail("delivery_redirect_unapproved")
+            if r.status_code in (401, 403):
+                raise _fail("delivery_access_denied")
+            if r.status_code == 404:
+                raise _fail("delivery_not_found")
+            if r.status_code >= 500:
+                raise _fail("delivery_unreachable")
+            if r.status_code != 206:
+                raise _fail("delivery_range_unsupported")
+            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if ctype != grant.content_type:
+                raise _fail("delivery_html_response" if ctype == "text/html" else "delivery_wrong_type")
+            got = 0
+            for chunk in r.iter_bytes(RANGE_PROBE_BYTES):
+                got += len(chunk)
+                if got > end + 1:
+                    raise _fail("delivery_oversized")
+    except (httpx.HTTPError, OSError):
+        raise _fail("delivery_unreachable") from None
+    if got != end + 1:
+        raise _fail("delivery_truncated")
+    return {"bytes": stored[0], "range_ok": True}
 
 
 def same_origin(url: str, origin: str) -> bool:

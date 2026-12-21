@@ -47,9 +47,9 @@ export type ConnectionState = "disabled" | "not_connected" | "connected" | "temp
 
 export type ConnectionStatus = {
   client_id: string;
-  provider_mode: "disabled" | "simulated";
+  provider_mode: "disabled" | "simulated" | "live";
   provider_label: string;
-  live_publishing_enabled: false;
+  live_publishing_enabled: boolean;
   state: ConnectionState;
   connection: Connection | null;
   selection: Selection | null;
@@ -65,7 +65,7 @@ export type HealthResult = {
 };
 
 export const STATE_LABELS: Record<ConnectionState, string> = {
-  disabled: "Disabled",
+  disabled: "Not set up",
   not_connected: "Not connected",
   connected: "Connected",
   temporarily_unavailable: "Temporarily unavailable",

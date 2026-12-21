@@ -745,7 +745,7 @@ def test_t5_16_periodic_health_uses_the_phase2_service_and_never_renews(world, s
         InstagramConnection.id == uuid.UUID(d.dest["connection_id"]))).scalar_one()
     assert conn.generation == d.dest["connection_generation"] and conn.status == "ACTIVE"
     monkeypatch.setattr(get_settings(), "instagram_provider_mode", "disabled")
-    assert connhealth.run_once(dfw.get_sessionmaker()) == {"skipped": "provider_not_simulated"}
+    assert connhealth.run_once(dfw.get_sessionmaker()) == {"skipped": "provider_disabled"}
 
 
 # ------------------------------------------------------------- T5-17 cross-client, forged ids, log secrets
